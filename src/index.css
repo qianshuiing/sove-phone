@@ -1,0 +1,73 @@
+@import "tailwindcss";
+
+:root {
+  --font-sans: "Plus Jakarta Sans", "Noto Sans SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+
+  /* Global Core Theme: Cream White (#F9F7F2) + Morandi Blue (#98AFC7) */
+  --theme-outer: #F0EDE5;
+  --theme-bg: #F9F7F2;
+  --theme-surface: #FCFBF8;
+  --theme-surface-soft: #F3EFE6;
+  --theme-surface-muted: #EBE6DA;
+  --theme-tint: #EAEFF4;
+  --theme-tint-hover: #DDE6EF;
+  --theme-border: #DFDBD0;
+  --theme-accent: #98AFC7;
+  --theme-accent-deep: #536D88;
+  --theme-accent-border: #B8C8D8;
+  --theme-ink: #2E3A46;
+  --theme-ink-muted: #647687;
+  --theme-on-accent: #F9F7F2;
+}
+
+@theme {
+  --color-cream: #F9F7F2;
+  --color-morandi: #98AFC7;
+  --color-theme-outer: var(--theme-outer);
+  --color-theme-bg: var(--theme-bg);
+  --color-theme-surface: var(--theme-surface);
+  --color-theme-surface-soft: var(--theme-surface-soft);
+  --color-theme-surface-muted: var(--theme-surface-muted);
+  --color-theme-tint: var(--theme-tint);
+  --color-theme-tint-hover: var(--theme-tint-hover);
+  --color-theme-border: var(--theme-border);
+  --color-theme-accent: var(--theme-accent);
+  --color-theme-accent-deep: var(--theme-accent-deep);
+  --color-theme-accent-border: var(--theme-accent-border);
+  --color-theme-ink: var(--theme-ink);
+  --color-theme-ink-muted: var(--theme-ink-muted);
+  --color-theme-on-accent: var(--theme-on-accent);
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--theme-outer);
+    color: var(--theme-ink);
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #mini-phone-shell,
+  #mini-phone-shell * {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+  }
+
+  #mini-phone-shell::-webkit-scrollbar,
+  #mini-phone-shell *::-webkit-scrollbar {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}

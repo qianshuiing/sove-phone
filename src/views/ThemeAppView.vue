@@ -1,0 +1,1990 @@
+<script setup lang="ts">
+import { computed, ref } from 'vue';
+import {
+  Activity,
+  Aperture,
+  BookOpen,
+  Brain,
+  ChevronDown,
+  ChevronLeft,
+  ChevronUp,
+  Contact,
+  Download,
+  Droplets,
+  Feather,
+  ImagePlus,
+  LayoutGrid,
+  MessageCircle,
+  MessageSquare,
+  Palette,
+  Plus,
+  Regex,
+  RotateCcw,
+  Settings,
+  Smile,
+  Terminal,
+  Trash2,
+  Upload,
+  User,
+  Users,
+  VenetianMask,
+  Wrench,
+  Zap,
+} from 'lucide-vue-next';
+import DesktopWidgetCard from '../components/DesktopWidgetCard.vue';
+import ElasticSwitch from '../components/ElasticSwitch.vue';
+import { createId, SPLASH_EFFECT_PRESETS, useAppStore } from '../composables/useAppStore';
+import type {
+  ChatBubbleLayoutStyle,
+  ChatThemePreset,
+  CustomWidgetTemplate,
+  DesktopIconVisualStyle,
+  DesktopWidgetSize,
+  GlobalThemePreset,
+  SplashEffectId,
+} from '../types/models';
+import type { HomeAppId } from '../types/navigation';
+import {
+  CHAT_BUBBLE_PRESET_TEMPLATES,
+  CHAT_THEME_STARTER_CSS,
+  DEFAULT_CHAT_VISUAL,
+  DEFAULT_GLOBAL_VISUAL,
+  exportChatThemeJson,
+  exportGlobalThemeJson,
+  GLOBAL_THEME_STARTER_CSS,
+  isSafeMediaUrl,
+  parseChatThemeImportJson,
+  parseGlobalThemeImportJson,
+  resolveChatVisual,
+  resolveGlobalVisual,
+  resolveThemePalette,
+  WIDGET_STARTER_CSS,
+  WIDGET_STARTER_HTML,
+} from '../utils/themeCssEngine';
+
+const emit = defineEmits<{
+  (e: 'back'): void;
+  (e: 'preview-splash'): void;
+}>();
+
+const {
+  characters,
+  groupChats,
+  globalThemes,
+  activeGlobalThemeId,
+  activeThemePalette,
+  chatThemes,
+  customWidgets,
+  customAppIcons,
+  mistSplashSettings,
+  saveGlobalTheme,
+  deleteGlobalTheme,
+  setActiveGlobalTheme,
+  saveChatTheme,
+  deleteChatTheme,
+  getCharacterChatThemeId,
+  setCharacterChatTheme,
+  getRoomChatThemeId,
+  setRoomChatTheme,
+  saveCustomWidget,
+  deleteCustomWidget,
+  addWidgetToDesktop,
+  setCustomAppIcon,
+  resetCustomAppIcon,
+  updateMistSplashSettings,
+  resetMistSplashSettings,
+} = useAppStore();
+
+type ThemeTab = 'global' | 'chat' | 'widgets' | 'icons' | 'splash';
+const activeTab = ref<ThemeTab>('global');
+const notice = ref<{ ok: boolean; text: string } | null>(null);
+const avatarErrorMap = ref<Record<string, boolean>>({});
+const showGlobalCssEditor = ref(false);
+const showChatCssEditor = ref(false);
+const skinBindTargetTab = ref<'single' | 'group'>('single');
+
+const APP_ICON_ITEMS: Array<{ id: HomeAppId; label: string }> = [
+  { id: 'chat', label: '聊天' },
+  { id: 'story', label: '剧情模式' },
+  { id: 'contacts', label: '通讯录' },
+  { id: 'worldbook', label: '世界书' },
+  { id: 'memory', label: '记忆库' },
+  { id: 'mask', label: '面具' },
+  { id: 'theme', label: '主题美化' },
+  { id: 'settings', label: '设置' },
+  { id: 'regex', label: '正则工坊' },
+  { id: 'quickreply', label: '快捷指令' },
+  { id: 'promptlab', label: '上下文实验' },
+  { id: 'toolbox', label: '工具箱' },
+  { id: 'zcode', label: '工作吧' },
+  { id: 'moments', label: '圈子' },
+];
+const iconFileInput = ref<HTMLInputElement | null>(null);
+const uploadingIconAppId = ref<HomeAppId | null>(null);
+const iconPreviewErrorMap = ref<Partial<Record<HomeAppId, boolean>>>({});
+
+// Global theme editor
+const editingGlobalId = ref<string>(
+  activeGlobalThemeId.value || globalThemes.value[0]?.id || ''
+);
+const wallpaperFileInput = ref<HTMLInputElement | null>(null);
+const globalThemeImportInput = ref<HTMLInputElement | null>(null);
+
+const selectedGlobalTheme = computed<GlobalThemePreset | null>(() => {
+  return (
+    globalThemes.value.find((t) => t.id === editingGlobalId.value) ??
+    globalThemes.value[0] ??
+    null
+  );
+});
+
+const selectedGlobalVisual = computed(() => resolveGlobalVisual(selectedGlobalTheme.value));
+const selectedGlobalPalette = computed(() => resolveThemePalette(selectedGlobalTheme.value));
+
+// Chat theme editor
+const editingChatThemeId = ref<string>(chatThemes.value[0]?.id || '');
+const chatWallpaperFileInput = ref<HTMLInputElement | null>(null);
+const chatThemeImportInput = ref<HTMLInputElement | null>(null);
+
+const selectedChatTheme = computed<ChatThemePreset | null>(() => {
+  return (
+    chatThemes.value.find((t) => t.id === editingChatThemeId.value) ??
+    chatThemes.value[0] ??
+    null
+  );
+});
+
+const selectedChatVisual = computed(() => resolveChatVisual(selectedChatTheme.value));
+
+// Custom widget editor
+const editingWidgetId = ref<string | null>(null);
+const widgetDraft = ref<CustomWidgetTemplate>({
+  id: '',
+  name: '',
+  size: '2x2',
+  title: '',
+  subtitle: '',
+  imageUrl: '',
+  html: WIDGET_STARTER_HTML,
+  css: WIDGET_STARTER_CSS,
+  updatedAt: Date.now(),
+});
+const widgetFileInput = ref<HTMLInputElement | null>(null);
+
+// Splash screen customization draft
+const splashFileInput = ref<HTMLInputElement | null>(null);
+const splashDraft = ref({
+  effectId: mistSplashSettings.value.effectId,
+  wallpaperUrl: mistSplashSettings.value.wallpaperUrl,
+  showText: mistSplashSettings.value.showText,
+  introEn: mistSplashSettings.value.introEn,
+  introCn: mistSplashSettings.value.introCn,
+  centerTitle: mistSplashSettings.value.centerTitle,
+  enterText: mistSplashSettings.value.enterText,
+  quotesText: mistSplashSettings.value.quotes.join('\n\n'),
+});
+
+function syncSplashDraftFromStore() {
+  splashDraft.value = {
+    effectId: mistSplashSettings.value.effectId,
+    wallpaperUrl: mistSplashSettings.value.wallpaperUrl,
+    showText: mistSplashSettings.value.showText,
+    introEn: mistSplashSettings.value.introEn,
+    introCn: mistSplashSettings.value.introCn,
+    centerTitle: mistSplashSettings.value.centerTitle,
+    enterText: mistSplashSettings.value.enterText,
+    quotesText: mistSplashSettings.value.quotes.join('\n\n'),
+  };
+}
+
+function switchTab(tab: ThemeTab) {
+  activeTab.value = tab;
+  notice.value = null;
+  if (tab === 'splash') {
+    syncSplashDraftFromStore();
+  }
+}
+
+function handleCreateItem() {
+  notice.value = null;
+  if (activeTab.value === 'global') {
+    const created: GlobalThemePreset = {
+      id: createId('gtheme'),
+      name: `桌面主题 ${globalThemes.value.length + 1}`,
+      description: '',
+      wallpaperUrl: '',
+      css: GLOBAL_THEME_STARTER_CSS,
+      palette: { ...activeThemePalette.value },
+      visual: { ...DEFAULT_GLOBAL_VISUAL },
+      updatedAt: Date.now(),
+    };
+    saveGlobalTheme(created);
+    editingGlobalId.value = created.id;
+    notice.value = { ok: true, text: `已新建并启用「${created.name}」` };
+    return;
+  }
+
+  if (activeTab.value === 'chat') {
+    const created: ChatThemePreset = {
+      id: createId('ctheme'),
+      name: `气泡皮肤 ${chatThemes.value.length + 1}`,
+      description: '',
+      css: '',
+      visual: { ...DEFAULT_CHAT_VISUAL },
+      updatedAt: Date.now(),
+    };
+    saveChatTheme(created);
+    editingChatThemeId.value = created.id;
+    notice.value = { ok: true, text: `已新建聊天皮肤「${created.name}」` };
+    return;
+  }
+
+  startNewWidget();
+}
+
+function patchSelectedGlobalVisual(patch: Partial<typeof DEFAULT_GLOBAL_VISUAL>) {
+  if (!selectedGlobalTheme.value) return;
+  const next = {
+    ...selectedGlobalTheme.value,
+    visual: {
+      ...resolveGlobalVisual(selectedGlobalTheme.value),
+      ...patch,
+    },
+  };
+  selectedGlobalTheme.value.visual = next.visual;
+  saveGlobalTheme(next);
+}
+
+function handleCustomAccentPick(event: Event) {
+  if (!selectedGlobalTheme.value) return;
+  const color = (event.target as HTMLInputElement).value;
+  if (!color) return;
+  const basePalette = resolveThemePalette(selectedGlobalTheme.value);
+  selectedGlobalTheme.value.palette = {
+    ...basePalette,
+    accent: color,
+    accentDeep: color,
+    accentBorder: color,
+  };
+  saveGlobalTheme({ ...selectedGlobalTheme.value });
+}
+
+function handleWallpaperUpload(event: Event) {
+  if (!selectedGlobalTheme.value) return;
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string' && selectedGlobalTheme.value) {
+      selectedGlobalTheme.value.wallpaperUrl = reader.result;
+      saveGlobalTheme({ ...selectedGlobalTheme.value });
+      notice.value = { ok: true, text: '已载入桌面壁纸图片' };
+    }
+  };
+  reader.readAsDataURL(file);
+  input.value = '';
+}
+
+function handleSaveGlobalTheme() {
+  if (!selectedGlobalTheme.value) return;
+  saveGlobalTheme({ ...selectedGlobalTheme.value });
+  notice.value = { ok: true, text: `已保存「${selectedGlobalTheme.value.name}」` };
+}
+
+function downloadJsonFile(filename: string, content: string) {
+  const blob = new Blob([content], { type: 'application/json;charset=utf-8' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function handleExportGlobalTheme() {
+  if (!selectedGlobalTheme.value) return;
+  downloadJsonFile(
+    `${selectedGlobalTheme.value.name || 'desktop-theme'}.json`,
+    exportGlobalThemeJson(selectedGlobalTheme.value)
+  );
+  notice.value = { ok: true, text: '已导出桌面主题 JSON' };
+}
+
+function handleImportGlobalThemeFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const imported = parseGlobalThemeImportJson(String(reader.result || ''), () =>
+        createId('gtheme')
+      );
+      saveGlobalTheme(imported);
+      editingGlobalId.value = imported.id;
+      notice.value = { ok: true, text: `已导入并应用「${imported.name}」` };
+    } catch (err) {
+      notice.value = {
+        ok: false,
+        text: err instanceof Error ? err.message : '主题 JSON 解析失败',
+      };
+    }
+  };
+  reader.readAsText(file);
+}
+
+function patchSelectedChatVisual(patch: Partial<typeof DEFAULT_CHAT_VISUAL>) {
+  if (!selectedChatTheme.value) return;
+  const nextVisual = {
+    ...resolveChatVisual(selectedChatTheme.value),
+    ...patch,
+  };
+  selectedChatTheme.value.visual = nextVisual;
+  saveChatTheme({ ...selectedChatTheme.value });
+}
+
+function applyChatBubbleTemplate(visual: Partial<typeof DEFAULT_CHAT_VISUAL>) {
+  if (!selectedChatTheme.value) return;
+  const current = resolveChatVisual(selectedChatTheme.value);
+  selectedChatTheme.value.visual = {
+    ...current,
+    ...visual,
+  };
+  saveChatTheme({ ...selectedChatTheme.value });
+  notice.value = { ok: true, text: '已套用气泡工坊模板样式' };
+}
+
+function handleChatWallpaperUpload(event: Event) {
+  if (!selectedChatTheme.value) return;
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string' && selectedChatTheme.value) {
+      patchSelectedChatVisual({ wallpaperUrl: reader.result });
+      notice.value = { ok: true, text: '已载入聊天室壁纸' };
+    }
+  };
+  reader.readAsDataURL(file);
+  input.value = '';
+}
+
+function handleSaveChatTheme() {
+  if (!selectedChatTheme.value) return;
+  saveChatTheme({ ...selectedChatTheme.value });
+  notice.value = { ok: true, text: `已保存皮肤「${selectedChatTheme.value.name}」` };
+}
+
+function handleExportChatTheme() {
+  if (!selectedChatTheme.value) return;
+  downloadJsonFile(
+    `${selectedChatTheme.value.name || 'chat-skin'}.json`,
+    exportChatThemeJson(selectedChatTheme.value)
+  );
+  notice.value = { ok: true, text: '已导出聊天室皮肤 JSON' };
+}
+
+function handleImportChatThemeFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    try {
+      const imported = parseChatThemeImportJson(String(reader.result || ''), () =>
+        createId('ctheme')
+      );
+      saveChatTheme(imported);
+      editingChatThemeId.value = imported.id;
+      notice.value = { ok: true, text: `已导入皮肤「${imported.name}」` };
+    } catch (err) {
+      notice.value = {
+        ok: false,
+        text: err instanceof Error ? err.message : '聊天皮肤 JSON 解析失败',
+      };
+    }
+  };
+  reader.readAsText(file);
+}
+
+function handleCharSkinChange(charId: string, event: Event) {
+  const themeId = (event.target as HTMLSelectElement).value;
+  setCharacterChatTheme(charId, themeId);
+}
+
+function handleGroupSkinChange(groupId: string, event: Event) {
+  const themeId = (event.target as HTMLSelectElement).value;
+  setRoomChatTheme(`group_${groupId}`, themeId);
+}
+
+function startNewWidget() {
+  editingWidgetId.value = 'NEW';
+  widgetDraft.value = {
+    id: createId('widget'),
+    name: `小组件 ${customWidgets.value.length + 1}`,
+    size: '2x2',
+    title: '今日心情',
+    subtitle: '点击桌面长按可自由移动或跨屏放置',
+    imageUrl: '',
+    html: WIDGET_STARTER_HTML,
+    css: WIDGET_STARTER_CSS,
+    updatedAt: Date.now(),
+  };
+}
+
+function editExistingWidget(widget: CustomWidgetTemplate) {
+  editingWidgetId.value = widget.id;
+  widgetDraft.value = { ...widget };
+  notice.value = null;
+}
+
+function setWidgetSize(size: DesktopWidgetSize) {
+  widgetDraft.value.size = size;
+}
+
+function handleWidgetImageUpload(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      widgetDraft.value.imageUrl = reader.result;
+    }
+  };
+  reader.readAsDataURL(file);
+  input.value = '';
+}
+
+function handleSaveWidget() {
+  const cleanName = widgetDraft.value.name.trim() || '自定义小组件';
+  const payload: CustomWidgetTemplate = {
+    ...widgetDraft.value,
+    id: widgetDraft.value.id || createId('widget'),
+    name: cleanName,
+    updatedAt: Date.now(),
+  };
+  saveCustomWidget(payload);
+  editingWidgetId.value = null;
+  notice.value = { ok: true, text: `已保存小组件「${payload.name}」` };
+}
+
+function handlePlaceWidgetOnDesktop(widget: CustomWidgetTemplate) {
+  const pageIdx = addWidgetToDesktop(widget.id, 0);
+  notice.value = {
+    ok: true,
+    text: `已将「${widget.name}」放到桌面第 ${pageIdx + 1} 页（长按桌面可自由拖拽移动）`,
+  };
+}
+
+function triggerIconUpload(appId: HomeAppId) {
+  uploadingIconAppId.value = appId;
+  iconFileInput.value?.click();
+}
+
+function handleIconFileUpload(event: Event) {
+  const targetAppId = uploadingIconAppId.value;
+  uploadingIconAppId.value = null;
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file || !targetAppId) {
+    input.value = '';
+    return;
+  }
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      iconPreviewErrorMap.value[targetAppId] = false;
+      setCustomAppIcon(targetAppId, reader.result);
+      const appLabel = APP_ICON_ITEMS.find((item) => item.id === targetAppId)?.label || '应用';
+      notice.value = { ok: true, text: `已替换「${appLabel}」图标` };
+    }
+  };
+  reader.readAsDataURL(file);
+  input.value = '';
+}
+
+function handleIconUrlChange(appId: HomeAppId, value: string) {
+  iconPreviewErrorMap.value[appId] = false;
+  setCustomAppIcon(appId, value);
+}
+
+function handleResetIcon(appId: HomeAppId) {
+  iconPreviewErrorMap.value[appId] = false;
+  resetCustomAppIcon(appId);
+  const appLabel = APP_ICON_ITEMS.find((item) => item.id === appId)?.label || '应用';
+  notice.value = { ok: true, text: `已恢复「${appLabel}」默认图标` };
+}
+
+function handleSplashWallpaperUpload(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (typeof reader.result === 'string') {
+      splashDraft.value.wallpaperUrl = reader.result;
+      updateMistSplashSettings({ wallpaperUrl: reader.result });
+      notice.value = { ok: true, text: '已载入开屏壁纸' };
+    }
+  };
+  reader.readAsDataURL(file);
+  input.value = '';
+}
+
+function parseSplashQuotes(rawText: string): string[] {
+  return rawText
+    .split(/\n{2,}/)
+    .map((block) => block.trim())
+    .filter(Boolean);
+}
+
+function selectSplashEffect(effectId: SplashEffectId) {
+  splashDraft.value.effectId = effectId;
+  updateMistSplashSettings({ effectId });
+  notice.value = null;
+}
+
+function toggleSplashText(enabled: boolean) {
+  splashDraft.value.showText = enabled;
+  updateMistSplashSettings({ showText: enabled });
+}
+
+function handleSaveSplashSettings(previewAfter = false) {
+  updateMistSplashSettings({
+    effectId: splashDraft.value.effectId,
+    wallpaperUrl: splashDraft.value.wallpaperUrl.trim(),
+    showText: splashDraft.value.showText,
+    introEn: splashDraft.value.introEn,
+    introCn: splashDraft.value.introCn,
+    centerTitle: splashDraft.value.centerTitle,
+    enterText: splashDraft.value.enterText,
+    quotes: parseSplashQuotes(splashDraft.value.quotesText),
+  });
+  if (previewAfter) {
+    emit('preview-splash');
+    return;
+  }
+  notice.value = { ok: true, text: '已保存开屏美化设置' };
+}
+
+function handleResetSplashSettings() {
+  resetMistSplashSettings();
+  syncSplashDraftFromStore();
+  notice.value = { ok: true, text: '已恢复开屏默认壁纸与文字' };
+}
+</script>
+
+<template>
+  <section aria-label="主题美化应用" class="flex h-full flex-col">
+    <!-- Top Header -->
+    <div class="flex h-11 shrink-0 items-center justify-between border-b border-theme-border px-3 sm:px-4">
+      <button
+        type="button"
+        class="flex min-h-[44px] min-w-[44px] items-center gap-1 rounded-xl px-2 text-sm font-medium text-theme-accent-deep hover:bg-theme-tint active:scale-95"
+        @click="emit('back')"
+      >
+        <ChevronLeft :size="18" />
+        <span class="whitespace-nowrap shrink-0">返回</span>
+      </button>
+
+      <h1 class="text-base font-semibold text-theme-ink truncate">主题美化</h1>
+
+      <button
+        v-if="activeTab !== 'icons' && activeTab !== 'splash'"
+        type="button"
+        class="flex min-h-[44px] items-center gap-1 rounded-xl px-3 text-sm font-medium text-theme-accent-deep hover:bg-theme-tint"
+        @click="handleCreateItem"
+      >
+        <Plus :size="16" />
+        <span class="whitespace-nowrap shrink-0">新建</span>
+      </button>
+      <div v-else class="w-[68px]" aria-hidden="true" />
+    </div>
+
+    <!-- Segmented Tabs: 全局 / 聊天室 / 小组件 / 图标 / 开屏 -->
+    <div class="shrink-0 px-3 pt-3">
+      <div class="grid grid-cols-5 gap-1 rounded-2xl border border-theme-border bg-theme-surface-soft p-1">
+        <button
+          type="button"
+          class="flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-medium transition-colors"
+          :class="
+            activeTab === 'global'
+              ? 'bg-theme-surface text-theme-ink shadow-xs'
+              : 'text-theme-ink-muted hover:text-theme-ink'
+          "
+          @click="switchTab('global')"
+        >
+          <Palette :size="12" class="shrink-0" />
+          <span class="whitespace-nowrap">全局</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-medium transition-colors"
+          :class="
+            activeTab === 'chat'
+              ? 'bg-theme-surface text-theme-ink shadow-xs'
+              : 'text-theme-ink-muted hover:text-theme-ink'
+          "
+          @click="switchTab('chat')"
+        >
+          <MessageSquare :size="12" class="shrink-0" />
+          <span class="whitespace-nowrap">聊天室</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-medium transition-colors"
+          :class="
+            activeTab === 'widgets'
+              ? 'bg-theme-surface text-theme-ink shadow-xs'
+              : 'text-theme-ink-muted hover:text-theme-ink'
+          "
+          @click="switchTab('widgets')"
+        >
+          <LayoutGrid :size="12" class="shrink-0" />
+          <span class="whitespace-nowrap">小组件</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-medium transition-colors"
+          :class="
+            activeTab === 'icons'
+              ? 'bg-theme-surface text-theme-ink shadow-xs'
+              : 'text-theme-ink-muted hover:text-theme-ink'
+          "
+          @click="switchTab('icons')"
+        >
+          <Smile :size="12" class="shrink-0" />
+          <span class="whitespace-nowrap">图标</span>
+        </button>
+
+        <button
+          type="button"
+          class="flex min-h-[38px] items-center justify-center gap-1 rounded-xl px-1 text-[11px] font-medium transition-colors"
+          :class="
+            activeTab === 'splash'
+              ? 'bg-theme-surface text-theme-ink shadow-xs'
+              : 'text-theme-ink-muted hover:text-theme-ink'
+          "
+          @click="switchTab('splash')"
+        >
+          <Droplets :size="12" class="shrink-0" />
+          <span class="whitespace-nowrap">开屏</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4">
+      <p
+        v-if="notice"
+        class="rounded-xl px-3 py-2 text-xs"
+        :class="notice.ok ? 'bg-theme-tint text-theme-accent-deep' : 'bg-[#F7ECEA] text-[#8C453E]'"
+      >
+        {{ notice.text }}
+      </p>
+
+      <!-- ========================================== -->
+      <!-- TAB 1: 全局桌面美化（SullyOS 风格外观与壁纸工坊） -->
+      <!-- ========================================== -->
+      <template v-if="activeTab === 'global'">
+        <input
+          ref="globalThemeImportInput"
+          type="file"
+          accept=".json,application/json"
+          class="hidden"
+          @change="handleImportGlobalThemeFile"
+        />
+
+        <!-- Live Mini Desktop Preview -->
+        <div
+          v-if="selectedGlobalTheme"
+          class="relative overflow-hidden rounded-3xl border border-theme-border p-3.5"
+          :style="{ backgroundColor: selectedGlobalPalette.bg }"
+        >
+          <div
+            v-if="isSafeMediaUrl(selectedGlobalTheme.wallpaperUrl)"
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-0 bg-cover bg-center transition-all duration-200"
+            :style="{
+              backgroundImage: `url(&quot;${selectedGlobalTheme.wallpaperUrl.replace(/&quot;/g, '%22')}&quot;)`,
+              opacity: selectedGlobalVisual.wallpaperOpacity / 100,
+              filter: selectedGlobalVisual.wallpaperBlur > 0 ? `blur(${selectedGlobalVisual.wallpaperBlur}px)` : undefined,
+              transform: selectedGlobalVisual.wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
+            }"
+          />
+          <div
+            v-if="isSafeMediaUrl(selectedGlobalTheme.wallpaperUrl) && selectedGlobalVisual.wallpaperMaskOpacity > 0"
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-0"
+            :style="{
+              backgroundColor: selectedGlobalPalette.bg,
+              opacity: selectedGlobalVisual.wallpaperMaskOpacity / 100,
+            }"
+          />
+
+          <div class="relative z-10 space-y-3">
+            <div class="flex items-center justify-between text-[11px] font-medium" :style="{ color: selectedGlobalPalette.ink }">
+              <span>桌面实时预览</span>
+              <span class="tabular-nums opacity-75">
+                {{ selectedGlobalTheme.name }}
+              </span>
+            </div>
+
+            <div class="grid grid-cols-4 gap-2 py-1">
+              <div
+                v-for="label in ['聊天', '世界书', '记忆库', '美化']"
+                :key="label"
+                class="flex flex-col items-center gap-1"
+              >
+                <span
+                  class="flex h-10 w-10 items-center justify-center rounded-2xl border transition-all"
+                  :style="
+                    selectedGlobalVisual.iconStyle === 'glass'
+                      ? {
+                          backgroundColor: 'rgba(255,255,255,0.68)',
+                          borderColor: 'rgba(255,255,255,0.82)',
+                          color: selectedGlobalPalette.ink,
+                          backdropFilter: 'blur(8px)',
+                        }
+                      : selectedGlobalVisual.iconStyle === 'outline'
+                        ? {
+                            backgroundColor: selectedGlobalPalette.bg,
+                            borderColor: selectedGlobalPalette.accent,
+                            color: selectedGlobalPalette.accentDeep,
+                          }
+                        : {
+                            backgroundColor: selectedGlobalPalette.accent,
+                            borderColor: selectedGlobalPalette.accentBorder,
+                            color: selectedGlobalPalette.onAccent,
+                          }
+                  "
+                >
+                  <Palette v-if="label === '美化'" :size="16" />
+                  <MessageCircle v-else-if="label === '聊天'" :size="16" />
+                  <BookOpen v-else-if="label === '世界书'" :size="16" />
+                  <Brain v-else :size="16" />
+                </span>
+                <span class="text-[10px] font-medium" :style="{ color: selectedGlobalPalette.ink }">
+                  {{ label }}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Theme Preset Swatches -->
+        <div class="grid grid-cols-3 gap-2.5">
+          <button
+            v-for="theme in globalThemes"
+            :key="theme.id"
+            type="button"
+            class="flex flex-col items-center gap-1.5 rounded-2xl border p-2.5 text-center transition-all active:scale-95"
+            :class="
+              activeGlobalThemeId === theme.id
+                ? 'border-theme-accent bg-theme-surface ring-2 ring-theme-accent/40'
+                : 'border-theme-border bg-theme-surface-soft/75 hover:bg-theme-surface'
+            "
+            @click="setActiveGlobalTheme(theme.id); editingGlobalId = theme.id; notice = null"
+          >
+            <span
+              aria-hidden="true"
+              class="flex h-10 w-10 shrink-0 overflow-hidden rounded-xl border border-theme-border"
+            >
+              <span
+                class="h-full w-1/2"
+                :style="{ backgroundColor: (theme.palette ?? activeThemePalette).bg }"
+              />
+              <span
+                class="h-full w-1/2"
+                :style="{ backgroundColor: (theme.palette ?? activeThemePalette).accent }"
+              />
+            </span>
+            <span class="line-clamp-2 w-full text-[11px] font-medium leading-tight text-theme-ink">
+              {{ theme.name }}
+            </span>
+          </button>
+        </div>
+
+        <div
+          v-if="selectedGlobalTheme"
+          class="space-y-4 rounded-3xl border border-theme-border bg-theme-surface p-4 pb-6"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <label class="block text-xs font-medium text-theme-accent-deep">主题名称</label>
+              <input
+                v-model="selectedGlobalTheme.name"
+                type="text"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-sm text-theme-ink focus:border-theme-accent focus:outline-none"
+              />
+            </div>
+
+            <div class="shrink-0 pt-5 flex items-center gap-1.5">
+              <button
+                type="button"
+                title="导出主题 JSON"
+                class="flex min-h-[38px] items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-2.5 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+                @click="handleExportGlobalTheme"
+              >
+                <Download :size="13" />
+                <span>导出</span>
+              </button>
+              <button
+                type="button"
+                title="导入主题 JSON"
+                class="flex min-h-[38px] items-center gap-1 rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs font-medium text-theme-ink-muted hover:bg-theme-tint-hover hover:text-theme-ink"
+                @click="globalThemeImportInput?.click()"
+              >
+                <Upload :size="13" />
+                <span>导入</span>
+              </button>
+              <button
+                v-if="globalThemes.length > 1"
+                type="button"
+                aria-label="删除当前主题"
+                class="flex min-h-[38px] min-w-[38px] items-center justify-center rounded-xl text-theme-ink-muted hover:text-[#B4534B]"
+                @click="deleteGlobalTheme(selectedGlobalTheme.id); editingGlobalId = activeGlobalThemeId"
+              >
+                <Trash2 :size="15" />
+              </button>
+            </div>
+          </div>
+
+          <!-- Icon Visual Style + Custom Accent -->
+          <div class="grid grid-cols-2 gap-3 border-t border-theme-border pt-3">
+            <div>
+              <label class="block text-xs font-medium text-theme-accent-deep">桌面图标质感</label>
+              <div class="mt-1.5 grid grid-cols-3 gap-1 rounded-xl border border-theme-border bg-theme-surface-soft p-1">
+                <button
+                  v-for="opt in ([
+                    { id: 'solid', label: '实色' },
+                    { id: 'glass', label: '玻璃' },
+                    { id: 'outline', label: '描边' },
+                  ] as Array<{ id: DesktopIconVisualStyle; label: string }>)"
+                  :key="opt.id"
+                  type="button"
+                  class="min-h-[30px] rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors"
+                  :class="
+                    selectedGlobalVisual.iconStyle === opt.id
+                      ? 'bg-theme-surface text-theme-ink shadow-xs'
+                      : 'text-theme-ink-muted'
+                  "
+                  @click="patchSelectedGlobalVisual({ iconStyle: opt.id })"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-medium text-theme-accent-deep">点缀主色微调</label>
+              <div class="mt-1.5 flex items-center gap-2 rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5">
+                <input
+                  type="color"
+                  :value="selectedGlobalPalette.accent"
+                  aria-label="选择主题主色"
+                  class="h-6 w-8 cursor-pointer rounded border-0 bg-transparent p-0"
+                  @input="handleCustomAccentPick"
+                />
+                <span class="font-mono text-xs text-theme-ink-muted tabular-nums">
+                  {{ selectedGlobalPalette.accent }}
+                </span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Wallpaper + Blur & Scrim Controls -->
+          <div class="space-y-2.5 border-t border-theme-border pt-3">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-medium text-theme-accent-deep">桌面壁纸与磨砂</label>
+              <button
+                v-if="selectedGlobalTheme.wallpaperUrl"
+                type="button"
+                class="text-[11px] text-[#8C453E]"
+                @click="selectedGlobalTheme.wallpaperUrl = ''; handleSaveGlobalTheme()"
+              >
+                清除壁纸
+              </button>
+            </div>
+            <div class="flex gap-2">
+              <input
+                v-model="selectedGlobalTheme.wallpaperUrl"
+                type="url"
+                placeholder="粘贴壁纸图片 URL 或上传本地图"
+                class="min-w-0 flex-1 rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+              />
+              <input
+                ref="wallpaperFileInput"
+                type="file"
+                accept="image/*"
+                class="hidden"
+                @change="handleWallpaperUpload"
+              />
+              <button
+                type="button"
+                class="flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+                @click="wallpaperFileInput?.click()"
+              >
+                <ImagePlus :size="14" />
+                <span class="whitespace-nowrap">上传</span>
+              </button>
+            </div>
+
+            <div v-if="isSafeMediaUrl(selectedGlobalTheme.wallpaperUrl)" class="grid grid-cols-3 gap-2.5 pt-1">
+              <label class="space-y-1 text-[11px] text-theme-ink-muted">
+                <span class="flex justify-between tabular-nums">
+                  <span>模糊</span>
+                  <span>{{ selectedGlobalVisual.wallpaperBlur }}px</span>
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="18"
+                  :value="selectedGlobalVisual.wallpaperBlur"
+                  class="w-full accent-theme-accent"
+                  @input="patchSelectedGlobalVisual({ wallpaperBlur: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </label>
+
+              <label class="space-y-1 text-[11px] text-theme-ink-muted">
+                <span class="flex justify-between tabular-nums">
+                  <span>亮度/透明</span>
+                  <span>{{ selectedGlobalVisual.wallpaperOpacity }}%</span>
+                </span>
+                <input
+                  type="range"
+                  min="20"
+                  max="100"
+                  :value="selectedGlobalVisual.wallpaperOpacity"
+                  class="w-full accent-theme-accent"
+                  @input="patchSelectedGlobalVisual({ wallpaperOpacity: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </label>
+
+              <label class="space-y-1 text-[11px] text-theme-ink-muted">
+                <span class="flex justify-between tabular-nums">
+                  <span>柔雾遮罩</span>
+                  <span>{{ selectedGlobalVisual.wallpaperMaskOpacity }}%</span>
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="70"
+                  :value="selectedGlobalVisual.wallpaperMaskOpacity"
+                  class="w-full accent-theme-accent"
+                  @input="patchSelectedGlobalVisual({ wallpaperMaskOpacity: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </label>
+            </div>
+          </div>
+
+          <!-- Collapsible Advanced CSS -->
+          <div class="border-t border-theme-border pt-3">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between text-xs font-medium text-theme-accent-deep"
+              @click="showGlobalCssEditor = !showGlobalCssEditor"
+            >
+              <span>高级 CSS 自定义（可选）</span>
+              <ChevronUp v-if="showGlobalCssEditor" :size="15" />
+              <ChevronDown v-else :size="15" />
+            </button>
+
+            <div v-if="showGlobalCssEditor" class="mt-2 space-y-2">
+              <div class="flex justify-end">
+                <button
+                  type="button"
+                  class="rounded-lg bg-theme-tint px-2 py-1 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+                  @click="selectedGlobalTheme.css = GLOBAL_THEME_STARTER_CSS"
+                >
+                  填入参考样式
+                </button>
+              </div>
+              <textarea
+                v-model="selectedGlobalTheme.css"
+                rows="6"
+                placeholder=".phone-status-bar { ... } .phone-bottom-nav { ... } .desktop-app-icon { ... }"
+                class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 font-mono text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+              />
+              <p class="text-[11px] leading-relaxed text-theme-ink-muted">
+                可用选择器：.phone-status-bar · .phone-bottom-nav · .desktop-stage · .desktop-app-icon · .desktop-app-label · .desktop-widget-card
+              </p>
+            </div>
+          </div>
+
+          <div class="flex gap-2">
+            <button
+              type="button"
+              class="min-h-[42px] flex-1 rounded-xl bg-theme-accent text-xs font-medium text-theme-on-accent"
+              @click="handleSaveGlobalTheme"
+            >
+              保存全局主题
+            </button>
+            <button
+              v-if="activeGlobalThemeId !== selectedGlobalTheme.id"
+              type="button"
+              class="min-h-[42px] rounded-xl border border-theme-border bg-theme-tint px-4 text-xs font-medium text-theme-accent-deep"
+              @click="setActiveGlobalTheme(selectedGlobalTheme.id)"
+            >
+              立即使用
+            </button>
+          </div>
+        </div>
+        <div class="h-10" aria-hidden="true" />
+      </template>
+
+      <!-- ========================================== -->
+      <!-- TAB 2: 聊天室气泡工坊（SullyOS 风格可视化气泡与房间皮肤） -->
+      <!-- ========================================== -->
+      <template v-else-if="activeTab === 'chat'">
+        <input
+          ref="chatThemeImportInput"
+          type="file"
+          accept=".json,application/json"
+          class="hidden"
+          @change="handleImportChatThemeFile"
+        />
+
+        <!-- Saved Chat Skins Selector -->
+        <div class="flex items-center gap-2 overflow-x-auto pb-1">
+          <div
+            v-for="skin in chatThemes"
+            :key="skin.id"
+            class="flex shrink-0 items-center gap-1.5 rounded-2xl border px-3 py-2 transition-colors"
+            :class="
+              editingChatThemeId === skin.id
+                ? 'border-theme-accent bg-theme-surface shadow-xs'
+                : 'border-theme-border bg-theme-surface-soft/75'
+            "
+          >
+            <button
+              type="button"
+              class="text-left text-xs font-semibold text-theme-ink whitespace-nowrap"
+              @click="editingChatThemeId = skin.id; notice = null"
+            >
+              {{ skin.name }}
+            </button>
+            <button
+              v-if="chatThemes.length > 1"
+              type="button"
+              aria-label="删除聊天皮肤"
+              class="flex h-5 w-5 items-center justify-center rounded-md text-theme-ink-muted hover:text-[#B4534B]"
+              @click="deleteChatTheme(skin.id); editingChatThemeId = chatThemes[0]?.id || ''"
+            >
+              <Trash2 :size="12" />
+            </button>
+          </div>
+        </div>
+
+        <div
+          v-if="selectedChatTheme"
+          class="space-y-4 rounded-3xl border border-theme-border bg-theme-surface p-4"
+        >
+          <!-- Live Bubble Preview Window -->
+          <div class="relative overflow-hidden rounded-2xl border border-theme-border bg-theme-bg p-3.5">
+            <div
+              v-if="isSafeMediaUrl(selectedChatVisual.wallpaperUrl)"
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-0 bg-cover bg-center"
+              :style="{
+                backgroundImage: `url(&quot;${selectedChatVisual.wallpaperUrl.replace(/&quot;/g, '%22')}&quot;)`,
+                opacity: selectedChatVisual.wallpaperOpacity / 100,
+                filter: selectedChatVisual.wallpaperBlur > 0 ? `blur(${selectedChatVisual.wallpaperBlur}px)` : undefined,
+                transform: selectedChatVisual.wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
+              }"
+            />
+            <div class="relative z-10 space-y-2.5">
+              <div class="text-center text-[10px] font-medium text-theme-ink-muted">
+                今天 21:08 · 气泡效果实时预览
+              </div>
+
+              <!-- Character sample bubble -->
+              <div class="flex flex-col items-start">
+                <div
+                  class="max-w-[82%] px-3 py-2 text-xs leading-relaxed transition-all"
+                  :class="
+                    selectedChatVisual.bubbleStyle === 'flat_stream'
+                      ? 'border-0 shadow-none'
+                      : selectedChatVisual.bubbleStyle === 'card_note'
+                        ? 'border border-theme-border shadow-xs'
+                        : 'border border-theme-border'
+                  "
+                  :style="{
+                    borderRadius:
+                      selectedChatVisual.bubbleStyle === 'im_bubble'
+                        ? `${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px 6px`
+                        : `${selectedChatVisual.bubbleRadius}px`,
+                    backgroundColor:
+                      selectedChatVisual.charBubbleBg ||
+                      (selectedChatVisual.bubbleStyle === 'flat_stream' ? 'transparent' : 'var(--theme-surface)'),
+                    color: selectedChatVisual.charBubbleText || 'var(--theme-ink)',
+                  }"
+                >
+                  窗外起雾了，等下要一起去热饮店吗？
+                </div>
+              </div>
+
+              <!-- User sample bubble -->
+              <div class="flex flex-col items-end">
+                <div
+                  class="max-w-[82%] px-3 py-2 text-xs leading-relaxed transition-all"
+                  :class="
+                    selectedChatVisual.bubbleStyle === 'card_note'
+                      ? 'border border-theme-accent-border shadow-xs'
+                      : ''
+                  "
+                  :style="{
+                    borderRadius:
+                      selectedChatVisual.bubbleStyle === 'im_bubble'
+                        ? `${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px 6px ${selectedChatVisual.bubbleRadius}px`
+                        : `${selectedChatVisual.bubbleRadius}px`,
+                    backgroundColor: selectedChatVisual.userBubbleBg || 'var(--theme-accent)',
+                    color: selectedChatVisual.userBubbleText || 'var(--theme-on-accent)',
+                  }"
+                >
+                  好啊，我刚好带了两把伞。
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <!-- Name + Export/Import -->
+          <div class="flex items-end gap-2">
+            <div class="min-w-0 flex-1">
+              <label class="block text-xs font-medium text-theme-accent-deep">皮肤名称</label>
+              <input
+                v-model="selectedChatTheme.name"
+                type="text"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-sm text-theme-ink focus:border-theme-accent focus:outline-none"
+              />
+            </div>
+            <button
+              type="button"
+              class="flex min-h-[38px] items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-2.5 text-xs font-medium text-theme-accent-deep"
+              @click="handleExportChatTheme"
+            >
+              <Download :size="13" />
+              <span>导出</span>
+            </button>
+            <button
+              type="button"
+              class="flex min-h-[38px] items-center gap-1 rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs font-medium text-theme-ink-muted"
+              @click="chatThemeImportInput?.click()"
+            >
+              <Upload :size="13" />
+              <span>导入</span>
+            </button>
+          </div>
+
+          <!-- One-tap Bubble Workshop Templates -->
+          <div class="space-y-1.5 border-t border-theme-border pt-3">
+            <p class="text-xs font-medium text-theme-accent-deep">气泡工坊预设</p>
+            <div class="grid grid-cols-2 gap-1.5">
+              <button
+                v-for="tpl in CHAT_BUBBLE_PRESET_TEMPLATES"
+                :key="tpl.id"
+                type="button"
+                class="rounded-xl border border-theme-border bg-theme-surface-soft/80 px-2.5 py-2 text-left transition-colors hover:bg-theme-tint-hover active:scale-[0.99]"
+                @click="applyChatBubbleTemplate(tpl.visual)"
+              >
+                <p class="text-xs font-medium text-theme-ink truncate">{{ tpl.name }}</p>
+                <p class="mt-0.5 text-[10px] text-theme-ink-muted truncate">{{ tpl.description }}</p>
+              </button>
+            </div>
+          </div>
+
+          <!-- Bubble Style + Radius -->
+          <div class="grid grid-cols-2 gap-3 border-t border-theme-border pt-3">
+            <div>
+              <label class="block text-xs font-medium text-theme-accent-deep">气泡版式</label>
+              <div class="mt-1.5 grid grid-cols-3 gap-1 rounded-xl border border-theme-border bg-theme-surface-soft p-1">
+                <button
+                  v-for="opt in ([
+                    { id: 'im_bubble', label: '气泡' },
+                    { id: 'flat_stream', label: '流式' },
+                    { id: 'card_note', label: '信笺' },
+                  ] as Array<{ id: ChatBubbleLayoutStyle; label: string }>)"
+                  :key="opt.id"
+                  type="button"
+                  class="min-h-[30px] rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors"
+                  :class="
+                    selectedChatVisual.bubbleStyle === opt.id
+                      ? 'bg-theme-surface text-theme-ink shadow-xs'
+                      : 'text-theme-ink-muted'
+                  "
+                  @click="patchSelectedChatVisual({ bubbleStyle: opt.id })"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <div class="flex items-center justify-between text-xs font-medium text-theme-accent-deep">
+                <span>气泡圆角</span>
+                <span class="tabular-nums text-theme-ink-muted">{{ selectedChatVisual.bubbleRadius }}px</span>
+              </div>
+              <input
+                type="range"
+                min="8"
+                max="24"
+                :value="selectedChatVisual.bubbleRadius"
+                class="mt-3 w-full accent-theme-accent"
+                @input="patchSelectedChatVisual({ bubbleRadius: Number(($event.target as HTMLInputElement).value) })"
+              />
+            </div>
+          </div>
+
+          <!-- Bubble Color Overrides -->
+          <div class="space-y-2 border-t border-theme-border pt-3">
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium text-theme-accent-deep">双侧气泡配色（留空跟随全局主题）</span>
+              <button
+                type="button"
+                class="flex items-center gap-1 text-[11px] text-theme-ink-muted hover:text-theme-ink"
+                @click="patchSelectedChatVisual({ userBubbleBg: '', userBubbleText: '', charBubbleBg: '', charBubbleText: '' })"
+              >
+                <RotateCcw :size="11" />
+                <span>还原配色</span>
+              </button>
+            </div>
+            <div class="grid grid-cols-2 gap-2">
+              <label class="flex items-center justify-between rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-[11px] text-theme-ink">
+                <span>己方气泡底</span>
+                <input
+                  type="color"
+                  :value="selectedChatVisual.userBubbleBg.startsWith('#') ? selectedChatVisual.userBubbleBg : activeThemePalette.accent"
+                  class="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                  @input="patchSelectedChatVisual({ userBubbleBg: ($event.target as HTMLInputElement).value })"
+                />
+              </label>
+              <label class="flex items-center justify-between rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-[11px] text-theme-ink">
+                <span>己方文字</span>
+                <input
+                  type="color"
+                  :value="selectedChatVisual.userBubbleText.startsWith('#') ? selectedChatVisual.userBubbleText : activeThemePalette.onAccent"
+                  class="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                  @input="patchSelectedChatVisual({ userBubbleText: ($event.target as HTMLInputElement).value })"
+                />
+              </label>
+              <label class="flex items-center justify-between rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-[11px] text-theme-ink">
+                <span>对方气泡底</span>
+                <input
+                  type="color"
+                  :value="selectedChatVisual.charBubbleBg.startsWith('#') ? selectedChatVisual.charBubbleBg : activeThemePalette.surface"
+                  class="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                  @input="patchSelectedChatVisual({ charBubbleBg: ($event.target as HTMLInputElement).value })"
+                />
+              </label>
+              <label class="flex items-center justify-between rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-[11px] text-theme-ink">
+                <span>对方文字</span>
+                <input
+                  type="color"
+                  :value="selectedChatVisual.charBubbleText.startsWith('#') ? selectedChatVisual.charBubbleText : activeThemePalette.ink"
+                  class="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                  @input="patchSelectedChatVisual({ charBubbleText: ($event.target as HTMLInputElement).value })"
+                />
+              </label>
+            </div>
+          </div>
+
+          <!-- Per-Skin Chat Wallpaper -->
+          <div class="space-y-2 border-t border-theme-border pt-3">
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-medium text-theme-accent-deep">聊天室专属壁纸</label>
+              <button
+                v-if="selectedChatVisual.wallpaperUrl"
+                type="button"
+                class="text-[11px] text-[#8C453E]"
+                @click="patchSelectedChatVisual({ wallpaperUrl: '' })"
+              >
+                清除壁纸
+              </button>
+            </div>
+            <div class="flex gap-2">
+              <input
+                :value="selectedChatVisual.wallpaperUrl"
+                type="url"
+                placeholder="聊天背景图 URL 或本地上传"
+                class="min-w-0 flex-1 rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                @change="patchSelectedChatVisual({ wallpaperUrl: ($event.target as HTMLInputElement).value })"
+              />
+              <input
+                ref="chatWallpaperFileInput"
+                type="file"
+                accept="image/*"
+                class="hidden"
+                @change="handleChatWallpaperUpload"
+              />
+              <button
+                type="button"
+                class="flex min-h-[38px] shrink-0 items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep"
+                @click="chatWallpaperFileInput?.click()"
+              >
+                <ImagePlus :size="14" />
+                <span>上传</span>
+              </button>
+            </div>
+
+            <div v-if="isSafeMediaUrl(selectedChatVisual.wallpaperUrl)" class="grid grid-cols-2 gap-3 pt-1">
+              <label class="space-y-1 text-[11px] text-theme-ink-muted">
+                <span class="flex justify-between tabular-nums">
+                  <span>背景模糊</span>
+                  <span>{{ selectedChatVisual.wallpaperBlur }}px</span>
+                </span>
+                <input
+                  type="range"
+                  min="0"
+                  max="16"
+                  :value="selectedChatVisual.wallpaperBlur"
+                  class="w-full accent-theme-accent"
+                  @input="patchSelectedChatVisual({ wallpaperBlur: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </label>
+
+              <label class="space-y-1 text-[11px] text-theme-ink-muted">
+                <span class="flex justify-between tabular-nums">
+                  <span>壁纸透明度</span>
+                  <span>{{ selectedChatVisual.wallpaperOpacity }}%</span>
+                </span>
+                <input
+                  type="range"
+                  min="20"
+                  max="100"
+                  :value="selectedChatVisual.wallpaperOpacity"
+                  class="w-full accent-theme-accent"
+                  @input="patchSelectedChatVisual({ wallpaperOpacity: Number(($event.target as HTMLInputElement).value) })"
+                />
+              </label>
+            </div>
+          </div>
+
+          <!-- Collapsible Advanced Chat CSS -->
+          <div class="border-t border-theme-border pt-3">
+            <button
+              type="button"
+              class="flex w-full items-center justify-between text-xs font-medium text-theme-accent-deep"
+              @click="showChatCssEditor = !showChatCssEditor"
+            >
+              <span>高级 CSS 自定义（气泡 / 顶栏 / 输入框）</span>
+              <ChevronUp v-if="showChatCssEditor" :size="15" />
+              <ChevronDown v-else :size="15" />
+            </button>
+
+            <div v-if="showChatCssEditor" class="mt-2 space-y-2">
+              <div class="flex justify-end">
+                <button
+                  type="button"
+                  class="rounded-lg bg-theme-tint px-2 py-1 text-[11px] font-medium text-theme-accent-deep"
+                  @click="selectedChatTheme.css = CHAT_THEME_STARTER_CSS"
+                >
+                  填入参考样式
+                </button>
+              </div>
+              <textarea
+                v-model="selectedChatTheme.css"
+                rows="6"
+                placeholder=".chat-message-list { ... } .chat-bubble-user { ... } .chat-bubble-char { ... }"
+                class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 font-mono text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+              />
+              <p class="text-[11px] leading-relaxed text-theme-ink-muted">
+                可用选择器：.chat-header · .chat-message-list · .chat-bubble-user · .chat-bubble-char · .chat-input-bar
+              </p>
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="min-h-[42px] w-full rounded-xl bg-theme-accent text-xs font-medium text-theme-on-accent"
+            @click="handleSaveChatTheme"
+          >
+            保存皮肤方案
+          </button>
+        </div>
+
+        <!-- Per-Character & Group Chatroom Theme Binding -->
+        <div class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4 mb-10">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-xs font-semibold text-theme-accent-deep">按聊天室切换皮肤</h2>
+            <div class="grid grid-cols-2 gap-1 rounded-xl bg-theme-surface-soft p-0.5 text-[11px]">
+              <button
+                type="button"
+                class="rounded-lg px-2.5 py-1 font-medium transition-colors"
+                :class="skinBindTargetTab === 'single' ? 'bg-theme-surface text-theme-ink shadow-xs' : 'text-theme-ink-muted'"
+                @click="skinBindTargetTab = 'single'"
+              >
+                单人
+              </button>
+              <button
+                type="button"
+                class="rounded-lg px-2.5 py-1 font-medium transition-colors"
+                :class="skinBindTargetTab === 'group' ? 'bg-theme-surface text-theme-ink shadow-xs' : 'text-theme-ink-muted'"
+                @click="skinBindTargetTab = 'group'"
+              >
+                群聊
+              </button>
+            </div>
+          </div>
+
+          <template v-if="skinBindTargetTab === 'single'">
+            <p v-if="characters.length === 0" class="py-3 text-center text-xs text-theme-ink-muted">
+              通讯录暂无角色，创建角色后可在此为其单独指定聊天皮肤
+            </p>
+            <div v-else class="space-y-2">
+              <div
+                v-for="char in characters"
+                :key="char.id"
+                class="flex items-center justify-between gap-2 rounded-2xl border border-theme-border bg-theme-surface-soft/80 px-3 py-2"
+              >
+                <div class="flex min-w-0 items-center gap-2.5">
+                  <div class="flex h-8 w-8 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-theme-border bg-theme-tint text-theme-accent-deep">
+                    <img
+                      v-if="char.avatar && !avatarErrorMap[char.id]"
+                      :src="char.avatar"
+                      :alt="char.name"
+                      referrerPolicy="no-referrer"
+                      class="h-full w-full object-cover"
+                      @error="avatarErrorMap[char.id] = true"
+                    />
+                    <User v-else :size="14" />
+                  </div>
+                  <span class="text-xs font-medium text-theme-ink truncate">{{ char.name }}</span>
+                </div>
+
+                <select
+                  :value="getCharacterChatThemeId(char.id)"
+                  aria-label="选择角色聊天室皮肤"
+                  class="max-w-[145px] rounded-xl border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-ink focus:outline-none"
+                  @change="handleCharSkinChange(char.id, $event)"
+                >
+                  <option v-for="skin in chatThemes" :key="skin.id" :value="skin.id">
+                    {{ skin.name }}
+                  </option>
+                </select>
+              </div>
+            </div>
+          </template>
+
+          <template v-else>
+            <p v-if="groupChats.length === 0" class="py-3 text-center text-xs text-theme-ink-muted">
+              暂无群聊，前往「聊天 → 建群」创建群聊后可绑定专属皮肤
+            </p>
+            <div v-else class="space-y-2">
+              <div
+                v-for="group in groupChats"
+                :key="group.id"
+                class="flex items-center justify-between gap-2 rounded-2xl border border-theme-border bg-theme-surface-soft/80 px-3 py-2"
+              >
+                <div class="flex min-w-0 items-center gap-2.5">
+                  <div class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl border border-theme-border bg-theme-tint text-theme-accent-deep">
+                    <Users :size="14" />
+                  </div>
+                  <span class="text-xs font-medium text-theme-ink truncate">{{ group.name }}</span>
+                </div>
+
+                <select
+                  :value="getRoomChatThemeId(`group_${group.id}`)"
+                  aria-label="选择群聊聊天室皮肤"
+                  class="max-w-[145px] rounded-xl border border-theme-border bg-theme-surface px-2.5 py-1.5 text-xs text-theme-ink focus:outline-none"
+                  @change="handleGroupSkinChange(group.id, $event)"
+                >
+                  <option v-for="skin in chatThemes" :key="skin.id" :value="skin.id">
+                    {{ skin.name }}
+                  </option>
+                </select>
+              </div>
+            </div>
+          </template>
+        </div>
+      </template>
+
+      <!-- ========================================== -->
+      <!-- TAB 3: 自定义桌面小组件（保存多个 & 放到桌面） -->
+      <!-- ========================================== -->
+      <template v-else-if="activeTab === 'widgets'">
+        <!-- Widget Editor -->
+        <div
+          v-if="editingWidgetId"
+          class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4"
+        >
+          <div class="flex items-center justify-between">
+            <h2 class="text-sm font-semibold text-theme-ink">
+              {{ editingWidgetId === 'NEW' ? '新建自定义小组件' : '编辑小组件' }}
+            </h2>
+            <button
+              type="button"
+              class="text-xs font-medium text-theme-ink-muted"
+              @click="editingWidgetId = null"
+            >
+              收起
+            </button>
+          </div>
+
+          <div>
+            <label class="block text-xs font-medium text-theme-accent-deep">小组件名称</label>
+            <input
+              v-model="widgetDraft.name"
+              type="text"
+              class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-sm text-theme-ink focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-medium text-theme-accent-deep">组件尺寸</label>
+            <div class="mt-1 grid grid-cols-2 gap-2">
+              <button
+                type="button"
+                class="min-h-[38px] rounded-xl border text-xs font-medium transition-colors"
+                :class="
+                  widgetDraft.size === '2x2'
+                    ? 'border-theme-accent bg-theme-tint text-theme-ink'
+                    : 'border-theme-border bg-theme-bg text-theme-ink-muted'
+                "
+                @click="setWidgetSize('2x2')"
+              >
+                2×2 小方格
+              </button>
+              <button
+                type="button"
+                class="min-h-[38px] rounded-xl border text-xs font-medium transition-colors"
+                :class="
+                  widgetDraft.size === '4x2'
+                    ? 'border-theme-accent bg-theme-tint text-theme-ink'
+                    : 'border-theme-border bg-theme-bg text-theme-ink-muted'
+                "
+                @click="setWidgetSize('4x2')"
+              >
+                4×2 横条
+              </button>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[11px] font-medium text-theme-accent-deep">标题文字</label>
+              <input
+                v-model="widgetDraft.title"
+                type="text"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-xs text-theme-ink focus:outline-none"
+              />
+            </div>
+            <div>
+              <label class="block text-[11px] font-medium text-theme-accent-deep">副标题 / 文本</label>
+              <input
+                v-model="widgetDraft.subtitle"
+                type="text"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-xs text-theme-ink focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-medium text-theme-accent-deep">配图 URL 或本地上传（可选）</label>
+              <button
+                v-if="widgetDraft.imageUrl"
+                type="button"
+                class="text-[11px] text-[#8C453E]"
+                @click="widgetDraft.imageUrl = ''"
+              >
+                清除图片
+              </button>
+            </div>
+            <div class="mt-1 flex gap-2">
+              <input
+                v-model="widgetDraft.imageUrl"
+                type="url"
+                placeholder="https://..."
+                class="min-w-0 flex-1 rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-xs text-theme-ink focus:outline-none"
+              />
+              <input
+                ref="widgetFileInput"
+                type="file"
+                accept="image/*"
+                class="hidden"
+                @change="handleWidgetImageUpload"
+              />
+              <button
+                type="button"
+                class="shrink-0 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep"
+                @click="widgetFileInput?.click()"
+              >
+                上传
+              </button>
+            </div>
+          </div>
+
+          <div>
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-medium text-theme-accent-deep">自定义 HTML（支持 &#123;&#123;title&#125;&#125; / &#123;&#123;subtitle&#125;&#125; / &#123;&#123;image&#125;&#125;）</label>
+              <button
+                type="button"
+                class="text-[11px] font-medium text-theme-accent-deep"
+                @click="widgetDraft.html = WIDGET_STARTER_HTML; widgetDraft.css = WIDGET_STARTER_CSS"
+              >
+                重置模板
+              </button>
+            </div>
+            <textarea
+              v-model="widgetDraft.html"
+              rows="4"
+              class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg p-2 font-mono text-xs text-theme-ink focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label class="block text-xs font-medium text-theme-accent-deep">自定义 CSS（仅作用于该小组件）</label>
+            <textarea
+              v-model="widgetDraft.css"
+              rows="4"
+              class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg p-2 font-mono text-xs text-theme-ink focus:outline-none"
+            />
+          </div>
+
+          <!-- Live Preview -->
+          <div>
+            <p class="mb-1.5 text-[11px] font-medium text-theme-ink-muted">实时预览</p>
+            <div
+              class="mx-auto"
+              :class="widgetDraft.size === '4x2' ? 'h-[126px] w-full' : 'h-[126px] w-[156px]'"
+            >
+              <DesktopWidgetCard
+                :widget="widgetDraft"
+                scope-id="widget_editor_preview"
+              />
+            </div>
+          </div>
+
+          <button
+            type="button"
+            class="min-h-[42px] w-full rounded-xl bg-theme-accent text-xs font-medium text-theme-on-accent"
+            @click="handleSaveWidget"
+          >
+            保存小组件
+          </button>
+        </div>
+
+        <!-- Saved Widgets List -->
+        <div
+          v-if="customWidgets.length === 0 && !editingWidgetId"
+          class="rounded-3xl border border-dashed border-theme-border bg-theme-surface/80 px-5 py-10 text-center"
+        >
+          <p class="text-sm font-medium text-theme-ink">暂无自定义小组件</p>
+          <p class="mt-1 text-xs text-theme-ink-muted">
+            可创建图文、HTML/CSS 卡片并随时放到桌面不同分屏
+          </p>
+          <button
+            type="button"
+            class="mt-4 min-h-[40px] rounded-xl bg-theme-accent px-4 text-xs font-medium text-theme-on-accent"
+            @click="startNewWidget"
+          >
+            新建小组件
+          </button>
+        </div>
+
+        <div v-else class="space-y-2.5">
+          <div
+            v-for="w in customWidgets"
+            :key="w.id"
+            class="flex items-center justify-between gap-2 rounded-2xl border border-theme-border bg-theme-surface p-3"
+          >
+            <button
+              type="button"
+              class="min-w-0 flex-1 text-left"
+              @click="editExistingWidget(w)"
+            >
+              <div class="flex items-center gap-1.5">
+                <span class="text-sm font-semibold text-theme-ink truncate">{{ w.name }}</span>
+                <span class="shrink-0 text-[11px] text-theme-ink-muted">
+                  · {{ w.size === '4x2' ? '4×2 横条' : '2×2 小方格' }}
+                </span>
+              </div>
+              <p class="mt-0.5 text-xs text-theme-ink-muted truncate">
+                {{ w.title || w.subtitle || '自定义 HTML/CSS 组件' }}
+              </p>
+            </button>
+
+            <div class="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                class="min-h-[36px] rounded-xl border border-theme-border bg-theme-tint px-2.5 text-xs font-medium text-theme-accent-deep"
+                @click="handlePlaceWidgetOnDesktop(w)"
+              >
+                放到桌面
+              </button>
+              <button
+                type="button"
+                aria-label="删除小组件"
+                class="flex min-h-[36px] min-w-[36px] items-center justify-center rounded-xl text-theme-ink-muted hover:text-[#B4534B]"
+                @click="deleteCustomWidget(w.id)"
+              >
+                <Trash2 :size="15" />
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- ========================================== -->
+      <!-- TAB 4: 自定义替换桌面应用图标                -->
+      <!-- ========================================== -->
+      <template v-else-if="activeTab === 'icons'">
+        <input
+          ref="iconFileInput"
+          type="file"
+          accept="image/*"
+          class="hidden"
+          @change="handleIconFileUpload"
+        />
+
+        <div class="space-y-2.5 pb-12">
+          <div
+            v-for="app in APP_ICON_ITEMS"
+            :key="app.id"
+            class="space-y-2.5 rounded-2xl border border-theme-border bg-theme-surface p-3"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex min-w-0 items-center gap-2.5">
+                <div class="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-theme-border bg-theme-tint text-theme-accent-deep">
+                  <img
+                    v-if="customAppIcons[app.id] && !iconPreviewErrorMap[app.id]"
+                    :src="customAppIcons[app.id]"
+                    :alt="app.label"
+                    referrerPolicy="no-referrer"
+                    class="h-full w-full object-cover"
+                    @error="iconPreviewErrorMap[app.id] = true"
+                  />
+                  <template v-else>
+                    <MessageCircle v-if="app.id === 'chat'" :size="20" :stroke-width="1.9" />
+                    <Feather v-else-if="app.id === 'story'" :size="20" :stroke-width="1.9" />
+                    <Contact v-else-if="app.id === 'contacts'" :size="20" :stroke-width="1.9" />
+                    <BookOpen v-else-if="app.id === 'worldbook'" :size="20" :stroke-width="1.9" />
+                    <Brain v-else-if="app.id === 'memory'" :size="20" :stroke-width="1.9" />
+                    <VenetianMask v-else-if="app.id === 'mask'" :size="20" :stroke-width="1.9" />
+                    <Palette v-else-if="app.id === 'theme'" :size="20" :stroke-width="1.9" />
+                    <Regex v-else-if="app.id === 'regex'" :size="20" :stroke-width="1.9" />
+                    <Zap v-else-if="app.id === 'quickreply'" :size="20" :stroke-width="1.9" />
+                    <Activity v-else-if="app.id === 'promptlab'" :size="20" :stroke-width="1.9" />
+                    <Wrench v-else-if="app.id === 'toolbox'" :size="20" :stroke-width="1.9" />
+                    <Terminal v-else-if="app.id === 'zcode'" :size="20" :stroke-width="1.9" />
+                    <Aperture v-else-if="app.id === 'moments'" :size="20" :stroke-width="1.9" />
+                    <Settings v-else :size="20" :stroke-width="1.9" />
+                  </template>
+                </div>
+
+                <span class="text-sm font-semibold text-theme-ink truncate">{{ app.label }}</span>
+              </div>
+
+              <button
+                v-if="customAppIcons[app.id]"
+                type="button"
+                class="min-h-[32px] shrink-0 rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-[11px] font-medium text-theme-ink-muted hover:text-[#8C453E]"
+                @click="handleResetIcon(app.id)"
+              >
+                恢复默认
+              </button>
+            </div>
+
+            <div class="flex gap-2">
+              <input
+                :value="customAppIcons[app.id] || ''"
+                type="url"
+                placeholder="粘贴图标图片 URL 或上传图片"
+                class="min-w-0 flex-1 rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                @change="handleIconUrlChange(app.id, ($event.target as HTMLInputElement).value)"
+              />
+              <button
+                type="button"
+                class="flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+                @click="triggerIconUpload(app.id)"
+              >
+                <ImagePlus :size="13" />
+                <span>上传</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      </template>
+
+      <!-- ========================================== -->
+      <!-- TAB 5: 开屏动画自定义美化（效果 + 壁纸 + 文字）-->
+      <!-- ========================================== -->
+      <template v-else>
+        <!-- 开屏效果选择（类似主题色块 + 名称） -->
+        <div class="space-y-2">
+          <p class="px-1 text-xs font-medium text-theme-accent-deep">开屏效果</p>
+          <div class="grid grid-cols-3 gap-2.5">
+            <button
+              v-for="effect in SPLASH_EFFECT_PRESETS"
+              :key="effect.id"
+              type="button"
+              class="flex flex-col items-center gap-1.5 rounded-2xl border p-2.5 text-center transition-all active:scale-95"
+              :class="
+                splashDraft.effectId === effect.id
+                  ? 'border-theme-accent bg-theme-surface ring-2 ring-theme-accent/40'
+                  : 'border-theme-border bg-theme-surface-soft/75 hover:bg-theme-surface'
+              "
+              @click="selectSplashEffect(effect.id)"
+            >
+              <span
+                aria-hidden="true"
+                class="flex h-10 w-10 shrink-0 overflow-hidden rounded-xl border border-theme-border"
+              >
+                <span
+                  class="h-full w-1/2"
+                  :style="{ backgroundColor: effect.swatchColors[0] }"
+                />
+                <span
+                  class="h-full w-1/2"
+                  :style="{ backgroundColor: effect.swatchColors[1] }"
+                />
+              </span>
+              <span class="line-clamp-2 w-full text-[11px] font-medium leading-tight text-theme-ink">
+                {{ effect.name }}
+              </span>
+            </button>
+          </div>
+        </div>
+
+        <div class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4 pb-5">
+          <div>
+            <div class="flex items-center justify-between">
+              <label class="text-xs font-medium text-theme-accent-deep">开屏壁纸</label>
+              <button
+                v-if="splashDraft.wallpaperUrl"
+                type="button"
+                class="text-[11px] text-[#8C453E]"
+                @click="splashDraft.wallpaperUrl = ''; handleSaveSplashSettings(false)"
+              >
+                恢复默认壁纸
+              </button>
+            </div>
+
+            <input
+              v-model="splashDraft.wallpaperUrl"
+              type="url"
+              placeholder="粘贴开屏壁纸 URL，或点击下方上传本地图片"
+              class="mt-1.5 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+            />
+
+            <input
+              ref="splashFileInput"
+              type="file"
+              accept="image/*"
+              class="hidden"
+              @change="handleSplashWallpaperUpload"
+            />
+            <button
+              type="button"
+              class="mt-2 flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-theme-border bg-theme-tint text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="splashFileInput?.click()"
+            >
+              <ImagePlus :size="14" />
+              <span>上传本地开屏壁纸</span>
+            </button>
+          </div>
+
+          <div class="border-t border-theme-border pt-3">
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-medium text-theme-accent-deep">显示开屏文字</span>
+              <ElasticSwitch
+                :model-value="splashDraft.showText"
+                aria-label="是否开启开屏文字"
+                size="sm"
+                @update:model-value="toggleSplashText"
+              />
+            </div>
+
+            <div v-if="splashDraft.showText" class="mt-3 space-y-3">
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="block text-[11px] font-medium text-theme-accent-deep">顶部英文提示</label>
+                  <input
+                    v-model="splashDraft.introEn"
+                    type="text"
+                    placeholder="TOUCH THE GLASS."
+                    class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-[11px] font-medium text-theme-accent-deep">顶部中文提示</label>
+                  <input
+                    v-model="splashDraft.introCn"
+                    type="text"
+                    placeholder="用手指擦开这层雾。"
+                    class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div class="grid grid-cols-2 gap-2">
+                <div>
+                  <label class="block text-[11px] font-medium text-theme-accent-deep">中央标题文字</label>
+                  <input
+                    v-model="splashDraft.centerTitle"
+                    type="text"
+                    placeholder="Mist"
+                    class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                  />
+                </div>
+
+                <div>
+                  <label class="block text-[11px] font-medium text-theme-accent-deep">进入按钮文字</label>
+                  <input
+                    v-model="splashDraft.enterText"
+                    type="text"
+                    placeholder="ENTER"
+                    class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label class="block text-xs font-medium text-theme-accent-deep">雾面擦拭文字（段落之间空一行）</label>
+                <textarea
+                  v-model="splashDraft.quotesText"
+                  rows="7"
+                  placeholder="每段短句之间空一行即可"
+                  class="mt-1.5 w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                />
+              </div>
+            </div>
+          </div>
+
+          <div class="flex gap-2">
+            <button
+              type="button"
+              class="min-h-[42px] flex-1 rounded-xl bg-theme-accent text-xs font-medium text-theme-on-accent"
+              @click="handleSaveSplashSettings(false)"
+            >
+              保存开屏设置
+            </button>
+            <button
+              type="button"
+              class="min-h-[42px] rounded-xl border border-theme-border bg-theme-tint px-3.5 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="handleSaveSplashSettings(true)"
+            >
+              预览开屏
+            </button>
+            <button
+              type="button"
+              class="min-h-[42px] rounded-xl border border-theme-border bg-theme-surface-soft px-3 text-xs font-medium text-theme-ink-muted hover:text-[#8C453E]"
+              @click="handleResetSplashSettings"
+            >
+              重置
+            </button>
+          </div>
+        </div>
+        <div class="h-10" aria-hidden="true" />
+      </template>
+    </div>
+  </section>
+</template>

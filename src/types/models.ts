@@ -1,0 +1,903 @@
+export type WorldBookTriggerMode = 'selective' | 'constant';
+
+export type WorldBookPosition = 'before_char' | 'after_char' | 'at_depth';
+
+export type WorldBookSelectiveLogic = 'and_any' | 'not_all' | 'not_any' | 'and_all';
+
+export interface WorldBookEntry {
+  id: string;
+  title: string;
+  keys: string[];
+  secondaryKeys: string[];
+  triggerMode: WorldBookTriggerMode;
+  position: WorldBookPosition;
+  depth: number;
+  order: number;
+  enabled: boolean;
+  content: string;
+  role?: 'system' | 'user' | 'assistant';
+  selectiveLogic?: WorldBookSelectiveLogic;
+  caseSensitive?: boolean;
+  matchWholeWords?: boolean;
+  useRegex?: boolean;
+}
+
+export interface WorldBook {
+  id: string;
+  name: string;
+  description: string;
+  isGlobal: boolean;
+  tags: string[];
+  entries: WorldBookEntry[];
+  scanDepth?: number;
+  tokenBudget?: number;
+  recursiveScanning?: boolean;
+  updatedAt: number;
+}
+
+// ==========================================
+// 社区标准 Character Card V2 / V3 类型定义
+// ==========================================
+
+export interface CardAsset {
+  type: 'icon' | 'expression' | 'background' | 'misc';
+  name: string;
+  ext: string; // 文件扩展名
+  data: string; // base64 或 embedded:// URI
+  uri?: string; // 引用路径
+}
+
+export interface CharacterBookEntry {
+  keys: string[];
+  content: string;
+  extensions: Record<string, any>;
+  enabled: boolean;
+  insertion_order: number;
+  case_sensitive?: boolean;
+  name?: string;
+  priority?: number;
+  id?: number;
+  comment?: string;
+  selective?: boolean;
+  secondary_keys?: string[];
+  constant?: boolean;
+  position?: 'before_char' | 'after_char';
+}
+
+export interface CharacterBook {
+  name?: string;
+  description?: string;
+  scan_depth?: number;
+  token_budget?: number;
+  recursive_scanning?: boolean;
+  extensions: Record<string, any>;
+  entries: CharacterBookEntry[];
+}
+
+export interface GroupGreeting {
+  name?: string;
+  greeting: string;
+  extensions?: Record<string, any>;
+}
+
+export interface CharacterCard {
+  spec: 'chara_card_v2' | 'chara_card_v3';
+  spec_version: string;
+  data: {
+    // ---- V1 基础字段 ----
+    name: string;
+    description: string;
+    personality: string;
+    scenario: string;
+    first_mes: string;
+    mes_example: string;
+
+    // ---- V2 新增 ----
+    creator_notes: string;
+    system_prompt: string;
+    post_history_instructions: string;
+    alternate_greetings: string[];
+    character_book?: CharacterBook;
+    tags: string[];
+    creator: string;
+    character_version: string;
+    extensions: Record<string, any>;
+
+    // ---- V3 新增（可选，编辑器需支持） ----
+    nickname?: string;
+    assets?: CardAsset[];
+    group_greetings?: GroupGreeting[];
+    creator_notes_multilingual?: Record<string, string>;
+  };
+}
+
+export interface CharacterProfile {
+  id: string;
+  avatar: string;
+  avatarSource: 'local' | 'url';
+  name: string;
+  age: string;
+  gender: string;
+  appearance: string;
+  relationToUser: string;
+  personality: string;
+  persona: string;
+  background: string;
+  worldBookIds: string[];
+  card: CharacterCard;
+  updatedAt: number;
+}
+
+export type ChatMessageType = 'text' | 'voice' | 'transfer' | 'sticker' | 'image';
+
+export type TransferStatus = 'pending' | 'accepted' | 'declined';
+
+export interface ChatMessageVariant {
+  messageType: ChatMessageType;
+  content: string;
+  voiceDuration?: number;
+  transferAmount?: number;
+  transferNote?: string;
+  transferStatus?: TransferStatus;
+  stickerUrl?: string;
+  stickerName?: string;
+  imageUrl?: string;
+  imagePrompt?: string;
+  createdAt: number;
+}
+
+export interface ChatMessage {
+  id: string;
+  senderRole: 'user' | 'character';
+  senderId?: string;
+  senderName: string;
+  messageType?: ChatMessageType;
+  content: string;
+  voiceDuration?: number;
+  transferAmount?: number;
+  transferNote?: string;
+  transferStatus?: TransferStatus;
+  stickerUrl?: string;
+  stickerName?: string;
+  imageUrl?: string;
+  imagePrompt?: string;
+  variants?: ChatMessageVariant[];
+  activeVariantIndex?: number;
+  translatedContent?: string;
+  createdAt: number;
+}
+
+export interface StickerItem {
+  id: string;
+  name: string;
+  url: string;
+  isBuiltin?: boolean;
+}
+
+export interface GroupChat {
+  id: string;
+  name: string;
+  memberIds: string[];
+  messages: ChatMessage[];
+  updatedAt: number;
+}
+
+// ==========================================
+// 记忆库（参考 Ombre-Brain 思维方式）
+// ==========================================
+
+export type MemoryChatSourceType = 'single' | 'group' | 'story' | 'island' | 'moments';
+
+export interface RawChatBinding {
+  id: string;
+  chatType: MemoryChatSourceType;
+  chatId: string; // characterId (single) 或 groupId (group)
+  chatTitle: string;
+  messageIds: string[];
+  messages: ChatMessage[];
+  createdAt: number;
+}
+
+export interface ShortTermMemory {
+  id: string;
+  archiveId: string;
+  characterId: string;
+  sourceType: MemoryChatSourceType;
+  sourceChatId: string;
+  sourceChatTitle: string;
+  summary: string;
+  messageCount: number;
+  rawBindingId: string;
+  createdAt: number;
+}
+
+export interface IndexedMemory {
+  id: string;
+  archiveId: string;
+  characterId: string;
+  source: 'chat'; // 本次暂仅保留聊天室来源
+  themeTitle: string;
+  summary: string;
+  keywords: string[];
+  // Ombre-Brain 情绪与权重衰减维度
+  valence: number; // -1.0 ~ 1.0 情绪效价
+  arousal: number; // 0.0 ~ 1.0 情绪唤醒度
+  emotionLabel: string;
+  weight: number; // 0.1 ~ 1.0 基础权重
+  decayRate: number; // 衰减系数
+  recallCount: number; // 触发巩固次数
+  lastRecalledAt: number;
+  // 绑定对应的短时记忆总结，并支持绑定不止一份原始聊天记录
+  shortTermIds: string[];
+  rawBindings: RawChatBinding[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type PermanentMemoryCategory =
+  | 'personality_base' // 角色人格底色
+  | 'emotional_attitude' // 对用户的情感态度
+  | 'anniversary' // 特殊纪念日
+  | 'milestone'; // 其他重要事件
+
+export interface PermanentMemory {
+  id: string;
+  archiveId: string;
+  characterId: string;
+  category: PermanentMemoryCategory;
+  title: string;
+  content: string;
+  importance: number; // 0.1 ~ 1.0
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface MemoryArchive {
+  id: string;
+  characterId: string;
+  name: string;
+  summaryThreshold: number; // 默认 50 条消息触发总结，可自定义修改
+  summarizedCountByChat: Record<string, number>; // 记录每个聊天已总结到的消息数量
+  shortTermMemories: ShortTermMemory[];
+  indexedMemories: IndexedMemory[];
+  permanentMemories: PermanentMemory[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface AiSummarySettings {
+  apiUrl: string;
+  apiKey: string;
+  model: string;
+  availableModels?: string[];
+}
+
+// ==========================================
+// 设置（聊天API、绘图API、语音API、预设）
+// ==========================================
+
+export interface ChatApiProfile {
+  id: string;
+  name: string;
+  apiUrl: string;
+  apiKey: string;
+  model: string;
+  temperature: number;
+  maxTokens: number;
+  topP: number;
+  availableModels?: string[];
+  updatedAt: number;
+}
+
+export type ImageApiProvider = 'openai_compatible' | 'custom';
+
+export interface ImageApiSettings {
+  enabled: boolean;
+  provider: ImageApiProvider;
+  apiUrl: string;
+  apiKey: string;
+  model: string;
+  size: string;
+}
+
+export type VoiceApiProvider = 'openai_tts' | 'minimax';
+
+export interface VoiceApiSettings {
+  enabled: boolean;
+  provider: VoiceApiProvider;
+  apiUrl: string;
+  apiKey: string;
+  groupId: string;
+  model: string;
+  voiceId: string;
+  speed: number;
+}
+
+export type PresetMode = 'chat' | 'story';
+
+export type StoryUiThemeId =
+  | 'cream_journal'
+  | 'morandi_mist'
+  | 'vintage_letter'
+  | 'midnight_theater'
+  | 'ink_bamboo';
+
+export interface StRegexScript {
+  id?: string;
+  scriptName?: string;
+  findRegex: string;
+  replaceString: string;
+  trimStrings?: string[];
+  placement?: number[];
+  disabled?: boolean;
+  markdownOnly?: boolean;
+  promptOnly?: boolean;
+  runOnEdit?: boolean;
+  substituteRegex?: number;
+  minDepth?: number | null;
+  maxDepth?: number | null;
+}
+
+export interface StDepthPrompt {
+  prompt: string;
+  depth?: number;
+  role?: 'system' | 'user' | 'assistant';
+}
+
+export interface PresetEntry {
+  id: string;
+  identifier?: string;
+  marker?: boolean;
+  name: string;
+  role: 'system' | 'user' | 'assistant';
+  content: string;
+  enabled: boolean;
+  order: number;
+  injectionPosition?: number;
+  injectionDepth?: number;
+  injectionOrder?: number;
+}
+
+export interface ChatPreset {
+  id: string;
+  mode?: PresetMode;
+  name: string;
+  description: string;
+  temperature: number;
+  topP: number;
+  maxTokens: number;
+  presencePenalty: number;
+  frequencyPenalty: number;
+  entries: PresetEntry[];
+  updatedAt: number;
+}
+
+// ==========================================
+// 主题美化（全局外部美化、聊天室美化、小组件、桌面布局）
+// ==========================================
+
+export type ChatBubbleLayoutStyle = 'im_bubble' | 'flat_stream' | 'card_note';
+
+export interface ChatThemeVisualConfig {
+  bubbleStyle?: ChatBubbleLayoutStyle;
+  bubbleRadius?: number;
+  wallpaperUrl?: string;
+  wallpaperBlur?: number;
+  wallpaperOpacity?: number;
+  userBubbleBg?: string;
+  userBubbleText?: string;
+  charBubbleBg?: string;
+  charBubbleText?: string;
+}
+
+export interface ChatThemePreset {
+  id: string;
+  name: string;
+  description: string;
+  css: string;
+  visual?: ChatThemeVisualConfig;
+  updatedAt: number;
+}
+
+export type DesktopIconVisualStyle = 'solid' | 'glass' | 'outline';
+
+export interface GlobalThemeVisualConfig {
+  wallpaperBlur?: number;
+  wallpaperOpacity?: number;
+  wallpaperMaskOpacity?: number;
+  iconStyle?: DesktopIconVisualStyle;
+}
+
+export interface ThemePaletteTokens {
+  outer: string;
+  bg: string;
+  surface: string;
+  surfaceSoft: string;
+  surfaceMuted: string;
+  tint: string;
+  tintHover: string;
+  border: string;
+  accent: string;
+  accentDeep: string;
+  accentBorder: string;
+  ink: string;
+  inkMuted: string;
+  onAccent: string;
+}
+
+export interface GlobalThemePreset {
+  id: string;
+  name: string;
+  description: string;
+  wallpaperUrl: string;
+  css: string;
+  palette?: ThemePaletteTokens;
+  visual?: GlobalThemeVisualConfig;
+  updatedAt: number;
+}
+
+export type SplashEffectId = 'mist_water' | 'rain_glass';
+
+export interface SplashEffectPreset {
+  id: SplashEffectId;
+  name: string;
+  swatchColors: [string, string];
+}
+
+export interface MistSplashSettings {
+  effectId: SplashEffectId;
+  wallpaperUrl: string;
+  showText: boolean;
+  introEn: string;
+  introCn: string;
+  centerTitle: string;
+  enterText: string;
+  quotes: string[];
+}
+
+export type DesktopWidgetSize = '2x2' | '4x2';
+
+export interface CustomWidgetTemplate {
+  id: string;
+  name: string;
+  size: DesktopWidgetSize;
+  title: string;
+  subtitle: string;
+  imageUrl: string;
+  html: string;
+  css: string;
+  updatedAt: number;
+}
+
+export type DesktopItemRef =
+  | {
+      instanceId: string;
+      kind: 'app';
+      appId: import('./navigation').HomeAppId;
+      col?: number;
+      row?: number;
+    }
+  | {
+      instanceId: string;
+      kind: 'widget';
+      widgetId: string;
+      col?: number;
+      row?: number;
+    }
+  | {
+      instanceId: string;
+      kind: 'tool';
+      toolId: string;
+      col?: number;
+      row?: number;
+    };
+
+export interface DesktopPage {
+  id: string;
+  items: DesktopItemRef[];
+}
+
+// ==========================================
+// 时间管理（现实时间 / 虚拟时间互斥开关）
+// ==========================================
+
+export type TimeMode = 'real' | 'virtual';
+
+export interface TimeSettings {
+  mode: TimeMode;
+  virtualBaseTimestamp: number;
+  virtualAnchorRealTimestamp: number;
+}
+
+// ==========================================
+// 面具（用户人设 / OC 设定与绑定）
+// ==========================================
+
+export interface UserMask {
+  id: string;
+  name: string;
+  avatar: string;
+  gender: string;
+  age: string;
+  identity: string;
+  appearance: string;
+  personality: string;
+  background: string;
+  isGlobal: boolean;
+  boundRoomIds: string[];
+  updatedAt: number;
+}
+
+export type Persona = UserMask;
+
+// ==========================================
+// RikkaHub / SillyTavern 扩展模块（正则工坊、快捷指令、上下文与 Token 实验室）
+// ==========================================
+
+export interface GlobalRegexRule extends StRegexScript {
+  id: string;
+  scope: 'global' | 'character';
+  characterIds: string[];
+  order: number;
+  updatedAt: number;
+}
+
+export interface QuickReplyItem {
+  id: string;
+  label: string;
+  message: string;
+  autoSend: boolean;
+  order: number;
+}
+
+export interface QuickReplySet {
+  id: string;
+  name: string;
+  scope: 'global' | 'character';
+  characterIds: string[];
+  enabled: boolean;
+  items: QuickReplyItem[];
+  updatedAt: number;
+}
+
+export interface TokenUsageRecord {
+  id: string;
+  characterId: string;
+  characterName: string;
+  mode: 'chat' | 'story' | 'summary' | 'translate';
+  model: string;
+  promptTokens: number;
+  completionTokens: number;
+  cachedTokens: number;
+  totalTokens: number;
+  isEstimated: boolean;
+  createdAt: number;
+}
+
+export interface TavernEngineSettings {
+  prefixCacheOptimization: boolean;
+  antiBlankRetries: number;
+  stripThinking: boolean;
+  showQuickReplyBar: boolean;
+  translateTargetLang: string;
+}
+
+// ==========================================
+// 工具箱（AI 即时生成沙盒微应用模块，可独立移除）
+// ==========================================
+
+export type ToolboxIconKey =
+  | 'wrench'
+  | 'timer'
+  | 'sparkles'
+  | 'dice'
+  | 'notepad'
+  | 'calculator'
+  | 'compass'
+  | 'calendar'
+  | 'heart'
+  | 'music';
+
+export interface ToolboxApp {
+  id: string;
+  name: string;
+  description: string;
+  iconName: ToolboxIconKey;
+  accentColor?: string;
+  prompt: string;
+  html: string;
+  isBuiltin?: boolean;
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ==========================================
+// 涂鸦 ZCode 工作台（参考 TANGZHUO12/zcode-android）
+// ==========================================
+
+export type ZCodeSkinMode = 'paper_light' | 'paper_dark';
+
+export type ZCodeAgentMode = 'build' | 'plan';
+
+export interface ZCodeFile {
+  path: string;
+  content: string;
+  language: string;
+  updatedAt: number;
+}
+
+export interface ZCodeToolTrace {
+  id: string;
+  action: 'read' | 'write' | 'delete' | 'preview' | 'plan' | 'compact';
+  target: string;
+  summary: string;
+  status: 'done' | 'error';
+}
+
+export interface ZCodeMessage {
+  id: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  reasoningSummary?: string;
+  toolTraces?: ZCodeToolTrace[];
+  modeUsed?: ZCodeAgentMode;
+  createdAt: number;
+}
+
+export interface ZCodeQueuedItem {
+  id: string;
+  text: string;
+  createdAt: number;
+}
+
+export interface ZCodeProject {
+  id: string;
+  name: string;
+  goal: string;
+  agentMode: ZCodeAgentMode;
+  files: ZCodeFile[];
+  messages: ZCodeMessage[];
+  queue: ZCodeQueuedItem[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+// ==========================================
+// 小岛角色自由活动与悬浮状态
+// ==========================================
+
+export type IslandZoneId = 'farm' | 'orchard' | 'villa' | 'harbor' | 'lakeside' | 'ginkgo';
+
+export type IslandInteriorRoomId =
+  | 'living'
+  | 'dining'
+  | 'kitchen'
+  | 'master'
+  | 'study'
+  | 'guest'
+  | 'bath'
+  | 'terrace';
+
+export interface IslandCharacterState {
+  characterId: string;
+  locationArea?: 'exterior' | 'interior';
+  zoneId: IslandZoneId;
+  interiorRoomId?: IslandInteriorRoomId;
+  interiorPanX?: number;
+  interiorY?: number;
+  x: number;
+  z: number;
+  targetX: number;
+  targetZ: number;
+  statusText: string;
+  kaomoji: string;
+  lastGiftName?: string;
+  giftMoodUntil?: number;
+  updatedAt: number;
+}
+
+export interface IslandUserState {
+  locationArea: 'exterior' | 'interior';
+  zoneId: IslandZoneId;
+  interiorRoomId: IslandInteriorRoomId;
+  interiorPanX: number;
+  interiorY: number;
+  x: number;
+  z: number;
+  targetX: number;
+  targetZ: number;
+  statusText: string;
+  updatedAt: number;
+}
+
+export interface IslandInteractionRequest {
+  id: string;
+  characterId: string;
+  characterName: string;
+  tier: IslandBehaviorTier;
+  actionLabel: string;
+  messageText: string;
+  kaomoji: string;
+  locationArea: 'exterior' | 'interior';
+  zoneId: IslandZoneId;
+  interiorRoomId?: IslandInteriorRoomId;
+  locationLabel: string;
+  createdAt: number;
+}
+
+// ==========================================
+// 20+ 人生恋爱模拟器 · 行为权限与动作白名单设定
+// ==========================================
+
+export type IslandBehaviorTier = 'daily' | 'romance' | 'nsfw';
+
+export interface IslandBehaviorActionItem {
+  id: string;
+  label: string;
+  note: string;
+  tier: IslandBehaviorTier;
+  enabled: boolean;
+  kaomoji?: string;
+  isPreset?: boolean;
+}
+
+export interface IslandBehaviorPolicy {
+  adultConfirmed20Plus: boolean;
+  allowRomance: boolean;
+  allowNsfw: boolean;
+  strictWhitelist: boolean;
+  actions: IslandBehaviorActionItem[];
+  updatedAt: number;
+}
+
+export interface CharacterBehaviorOverride extends IslandBehaviorPolicy {
+  useGlobalDefault: boolean;
+}
+
+// ==========================================
+// 备孕 / BG孕期 / 收养 / 子女养育 / 私人博物馆 / 面对面互动
+// ==========================================
+
+export type IslandContraceptionStatus = 'contraception' | 'trying' | 'pregnant' | 'adopting';
+export type IslandConceptionMode = 'bg_pregnancy' | 'adoption';
+export type IslandPregnancyStage = 'none' | 'prep' | 'early' | 'mid' | 'late';
+export type IslandChildStage = 'infant' | 'toddler' | 'child';
+
+export interface IslandPairFamilyState {
+  characterId: string;
+  contraceptionStatus: IslandContraceptionStatus;
+  conceptionMode: IslandConceptionMode;
+  pregnantParty: 'character' | 'user' | null;
+  stage: IslandPregnancyStage;
+  stageProgress: number; // 0-100
+  startedAt?: number;
+  lastProgressAt?: number;
+  lastStageAdvanceAt?: number;
+  checkupCount: number;
+  lastReactionText?: string;
+  updatedAt: number;
+}
+
+export interface IslandChildProfile {
+  id: string;
+  parentCharacterId: string;
+  parentCharacterName: string;
+  conceptionMode: IslandConceptionMode;
+  name: string;
+  gender: '男宝宝' | '女宝宝' | '小宝贝';
+  stage: IslandChildStage;
+  stageProgress: number; // 0-100
+  avatar: string;
+  personalityNote: string;
+  locationArea: 'exterior' | 'interior';
+  zoneId: IslandZoneId;
+  interiorRoomId: IslandInteriorRoomId;
+  x: number;
+  z: number;
+  statusText: string;
+  kaomoji: string;
+  chatEnabled: boolean;
+  bornAt: number;
+  lastProgressAt: number;
+  updatedAt: number;
+}
+
+export type IslandMuseumExhibitCategory =
+  | 'gift'
+  | 'date'
+  | 'ultrasound'
+  | 'birth'
+  | 'growth'
+  | 'interaction';
+
+export interface IslandMuseumExhibit {
+  id: string;
+  characterId: string;
+  characterName: string;
+  category: IslandMuseumExhibitCategory;
+  title: string;
+  description: string;
+  locationLabel: string;
+  kaomoji?: string;
+  createdAt: number;
+}
+
+export interface IslandFaceToFaceTurn {
+  id: string;
+  sender: 'user' | 'character';
+  text: string;
+  actionLabel?: string;
+  tier?: IslandBehaviorTier;
+  kaomoji?: string;
+  createdAt: number;
+}
+
+export interface IslandReturnNote {
+  characterId: string;
+  characterName: string;
+  avatar: string;
+  locationLabel: string;
+  noteText: string;
+  kaomoji: string;
+  tag?: string;
+}
+
+// ==========================================
+// 通讯录角色单向关系网（A -> B 称呼、关系、态度）
+// ==========================================
+
+export interface CharacterRelationEdge {
+  id: string;
+  fromCharId: string;
+  toCharId: string;
+  callName: string;
+  relationLabel: string;
+  attitudeNote: string;
+  closeness: number;
+  updatedAt: number;
+}
+
+// ==========================================
+// 圈子 APP（朋友圈时间线与角色自发动态）
+// ==========================================
+
+export interface MomentsLike {
+  actorType: 'user' | 'character';
+  actorId: string;
+  actorName: string;
+  createdAt: number;
+}
+
+export interface MomentsComment {
+  id: string;
+  authorType: 'user' | 'character';
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  replyToType?: 'user' | 'character';
+  replyToId?: string;
+  replyToName?: string;
+  content: string;
+  createdAt: number;
+}
+
+export interface MomentsPost {
+  id: string;
+  authorType: 'user' | 'character';
+  authorId: string;
+  authorName: string;
+  authorAvatar?: string;
+  content: string;
+  images: string[];
+  location?: string;
+  likes: MomentsLike[];
+  comments: MomentsComment[];
+  createdAt: number;
+}
+
+export interface MomentsActivityMeta {
+  lastAutoRoundRealAt: number;
+  lastAutoRoundEffectiveAt: number;
+}
+
+
