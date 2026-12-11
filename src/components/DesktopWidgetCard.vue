@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import type { CustomWidgetTemplate } from '../types/models';
-import { sanitizeHtmlFragment } from '../utils/storyHtmlRenderer';
+import { extractStylesAndSanitizeHtml } from '../utils/storyHtmlRenderer';
 import { scopeCssStrictly } from '../utils/themeCssEngine';
 
 const props = defineProps<{
@@ -9,7 +9,17 @@ const props = defineProps<{
   scopeId: string;
 }>();
 
+const containerRef = ref<HTMLElement | null>(null);
+const innerContentRef = ref<HTMLElement | null>(null);
 const imgFailed = ref(false);
+const fitScale = ref(1);
+const unscaledWidthPx = ref<number | null>(null);
+
+const isFrameless = computed(() =>
+  props.widget.frameless ?? Boolean(props.widget.html.trim())
+);
+
+const isAutoScale = computed(() => props.widget.autoScale !== false);
 
 function escapeText(value: string): string {
   return value
@@ -19,14 +29,18 @@ function escapeText(value: string): string {
     .replace(/"/g, '&quot;');
 }
 
-const sanitizedHtml = computed(() => {
-  if (!props.widget.html.trim()) return '';
+const parsedWidget = computed(() => {
+  if (!props.widget.html.trim()) {
+    return { html: '', extractedCssList: [] as string[] };
+  }
   const hydrated = props.widget.html
     .replace(/\{\{\s*title\s*\}\}/g, escapeText(props.widget.title || props.widget.name))
     .replace(/\{\{\s*subtitle\s*\}\}/g, escapeText(props.widget.subtitle || ''))
     .replace(/\{\{\s*image\s*\}\}/g, escapeText(props.widget.imageUrl || ''));
-  return sanitizeHtmlFragment(hydrated);
+  return extractStylesAndSanitizeHtml(hydrated);
 });
+
+const sanitizedHtml = computed(() => parsedWidget.value.html);
 
 const scopedCss = computed(() => {
   const baseCss = `
@@ -39,13 +53,88 @@ const scopedCss = computed(() => {
 }
 #${props.scopeId} *, #${props.scopeId} *::before, #${props.scopeId} *::after {
   box-sizing: border-box;
+}
+#${props.scopeId} img {
   max-width: 100%;
 }
 `;
-  const userCss = scopeCssStrictly(props.widget.css, `#${props.scopeId}`, {
+  const combinedRawCss = [
+    ...parsedWidget.value.extractedCssList,
+    props.widget.css,
+  ]
+    .filter((s) => s && s.trim())
+    .join('\n');
+
+  const userCss = scopeCssStrictly(combinedRawCss, `#${props.scopeId}`, {
     allowSafeUrls: true,
   });
   return userCss ? `${baseCss}\n${userCss}` : baseCss;
+});
+
+function recomputeAutoScale() {
+  if (!isAutoScale.value || !sanitizedHtml.value) {
+    fitScale.value = 1;
+    unscaledWidthPx.value = null;
+    return;
+  }
+
+  const outer = containerRef.value;
+  const inner = innerContentRef.value;
+  if (!outer || !inner) return;
+
+  const boxW = outer.clientWidth;
+  const boxH = outer.clientHeight;
+  if (boxW <= 0 || boxH <= 0) return;
+
+  // Measure at natural width first so Mufy fixed-width widgets can reveal their intrinsic size
+  const naturalW = Math.max(boxW, inner.scrollWidth);
+  const naturalH = Math.max(boxH, inner.scrollHeight);
+
+  if (naturalW <= boxW + 2 && naturalH <= boxH + 2) {
+    fitScale.value = 1;
+    unscaledWidthPx.value = null;
+    return;
+  }
+
+  const nextScale = Math.max(0.32, Math.min(1, boxW / naturalW, boxH / naturalH));
+  fitScale.value = Math.round(nextScale * 1000) / 1000;
+  unscaledWidthPx.value = Math.round(boxW / nextScale);
+}
+
+let resizeObserver: ResizeObserver | null = null;
+
+onMounted(() => {
+  void nextTick(recomputeAutoScale);
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(() => {
+      recomputeAutoScale();
+    });
+    if (containerRef.value) resizeObserver.observe(containerRef.value);
+    if (innerContentRef.value) resizeObserver.observe(innerContentRef.value);
+  }
+});
+
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect();
+  resizeObserver = null;
+});
+
+watch(
+  [sanitizedHtml, scopedCss, isAutoScale, isFrameless],
+  () => {
+    void nextTick(recomputeAutoScale);
+  }
+);
+
+const scaledContentStyle = computed<Record<string, string>>(() => {
+  if (!isAutoScale.value || fitScale.value >= 0.995) {
+    return { width: '100%', height: '100%' };
+  }
+  return {
+    width: unscaledWidthPx.value ? `${unscaledWidthPx.value}px` : '100%',
+    transform: `scale(${fitScale.value})`,
+    transformOrigin: 'top left',
+  };
 });
 
 function handleImgError(event: Event) {
@@ -59,7 +148,13 @@ function handleImgError(event: Event) {
 <template>
   <div
     :id="scopeId"
-    class="desktop-widget-card relative h-full w-full overflow-hidden rounded-[22px] border border-theme-border bg-theme-surface/95 shadow-[0_6px_18px_rgba(46,58,70,0.08)]"
+    ref="containerRef"
+    class="desktop-widget-card relative h-full w-full overflow-hidden rounded-[22px]"
+    :class="
+      isFrameless
+        ? 'border-0 bg-transparent p-0 shadow-none'
+        : 'border border-theme-border bg-theme-surface/95 shadow-[0_6px_18px_rgba(46,58,70,0.08)]'
+    "
     @error.capture="handleImgError"
   >
     <component :is="'style'" v-text="scopedCss" />
@@ -76,7 +171,9 @@ function handleImgError(event: Event) {
 
     <div
       v-if="sanitizedHtml"
-      class="relative z-[1] h-full w-full"
+      ref="innerContentRef"
+      class="relative z-[1]"
+      :style="scaledContentStyle"
       v-html="sanitizedHtml"
     />
     <div

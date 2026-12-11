@@ -22,25 +22,26 @@ import type {
 } from '../types/models';
 import { buildBehaviorPolicyPromptSection } from './behaviorWhitelist';
 import { buildFamilyPromptSection } from './islandFamilyEngine';
+import { MUFY_STATUS_BAR_PROMPT_SECTION } from './mufyStatusEngine';
 import { buildCharacterRelationsPromptSection } from './relationPromptHelper';
 import {
   matchIndexedMemoriesByText,
   sortIndexedMemoriesByRecall,
 } from './memoryEngine';
 import {
+  executeUnifiedChatRequest,
+  type UnifiedChatMessage,
+} from './apiTransportEngine';
+import {
   applyRegexScripts,
   buildMacroContext,
   estimateMessagesTokens,
   estimateTextTokens,
   evaluateStMacros,
-  extractModelReplyText,
-  extractTokenUsage,
   getCardDepthPrompt,
   mergeRegexScripts,
-  normalizeChatCompletionsUrl,
   parseMesExampleTurns,
   stripReasoningBlocks,
-  type ExtractedTokenUsage,
   type StMacroContext,
 } from './sillyTavernEngine';
 import { formatContextTimePrompt } from './timeEngine';
@@ -529,6 +530,7 @@ export function inspectPromptPipeline(params: {
   pairChildren?: IslandChildProfile[];
   allCharacters?: CharacterProfile[];
   characterRelations?: CharacterRelationEdge[];
+  storyStatusBarProtocol?: boolean;
 }): PromptPipelineInspection {
   const {
     character,
@@ -552,6 +554,7 @@ export function inspectPromptPipeline(params: {
     pairChildren = [],
     allCharacters = [],
     characterRelations = [],
+    storyStatusBarProtocol = false,
   } = params;
 
   const recentSlice = messages.slice(-30);
@@ -690,13 +693,17 @@ export function inspectPromptPipeline(params: {
         `【线上线下与记忆互通设定】当前为「剧情模式」（你与用户正处于线下面对面互动中，非手机聊天软件）。你与手机「聊天 APP」记忆完全互通，自然记得双方在线上聊天里说过的话与约定。`,
         `你正在以「${character.name}」的视角与用户进行沉浸式长篇互动剧情演绎（非手机聊天软件）。`,
         `1. 叙事与对话结合：穿插环境描写、动作神态、心理活动与角色台词，禁止使用 [语音|...]、[转账|...]、[表情|...] 等聊天软件气泡格式。`,
-        `2. 混合 HTML/CSS 组件：在合适剧情节点穿插安全 HTML 卡片与 CSS 样式（可直接输出 <div class="...">...</div> 或 <style>...</style>，不要用反引号包成纯代码说明）。支持：信件(.letter-card)、日记(.diary-card)、便签(.note-card)、状态面板(.status-panel)、角色信息卡(.character-card)、剧情事件卡(.event-card)、物品展示(.item-card)、好感度进度条(.affection-bar)、游戏状态栏(.game-hud)、以及剧情选项(.story-options 内放 <button data-story-option="选项文本">选项文本</button>)。`,
-        `3. 安全限制：绝对禁止输出 <script>、<iframe>、on* 事件属性或任何 JavaScript 代码，仅使用纯 HTML 与 <style> CSS。`,
-      ].join('\n')
+        `2. 混合 HTML/CSS 组件：在合适剧情节点穿插安全 HTML 卡片与 CSS 样式（可直接输出 <div class="...">...</div> 或 <style>...</style>，不要用反引号包成纯代码说明）。支持：信件(.letter-card)、日记(.diary-card)、便签(.note-card)、状态面板(.status-panel)、角色信息卡(.character-card)、剧情事件卡(.event-card)、物品展示(.item-card)、好感度进度条(.affection-bar)、游戏状态栏(.game-hud)、折叠面板(<details>)、以及剧情选项(.story-options 内放 <button data-story-option="选项文本">选项文本</button>)。`,
+        `3. 安全限制：绝对禁止输出 <script>、<iframe>、on* 事件属性或任何 JavaScript 代码，仅使用纯 HTML、<svg> 图标与 <style> CSS。`,
+        storyStatusBarProtocol ? MUFY_STATUS_BAR_PROMPT_SECTION : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
     : [
         `【聊天室回复规范】`,
         `【线上线下与记忆互通设定】当前为手机「聊天 APP」线上对话（双方目前并不在线下面对面相处）。你与「剧情模式」线下互动记忆完全互通，自然记得双方在线下经历过的事件、细节与约定。`,
         `你正在手机聊天室中以「${character.name}」的身份与用户实时对话，请保持口语化、自然真实的角色扮演口吻。`,
+        `请像真人发微信一样「一截一截」自然回复：将一次回应拆成 2～5 条简短连贯的消息（用换行分隔每条气泡，每次发几字到一两句话，避免堆砌成大段长文；切忌用长篇小说体）。`,
         isGroup
           ? `当前为群聊「${groupName || '群聊'}」，群成员有：${groupMembers.map((m) => m.name).join('、')}、${macroCtx.userName}（用户）。本次仅由「${character.name}」发言，请直接输出「${character.name}」的回复，不要代其他角色发言，也不要加“${character.name}:”前缀。`
           : `当前为单人私聊窗口。`,
@@ -1107,6 +1114,7 @@ export function buildChatCompletionMessages(params: {
   pairChildren?: IslandChildProfile[];
   allCharacters?: CharacterProfile[];
   characterRelations?: CharacterRelationEdge[];
+  storyStatusBarProtocol?: boolean;
 }): ApiMessagePayload[] {
   const inspected = inspectPromptPipeline(params);
   return inspected.messages.map(({ role, content }) => ({ role, content }));
@@ -1213,10 +1221,40 @@ export function parseAiReplyToVariants(
   return parsedItems;
 }
 
+export function splitBurstVariants(variants: ChatMessageVariant[]): ChatMessageVariant[] {
+  const expanded: ChatMessageVariant[] = [];
+  for (const variant of variants) {
+    if (variant.messageType !== 'text') {
+      expanded.push(variant);
+      continue;
+    }
+    const subLines = variant.content
+      .split(/\r?\n+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (subLines.length <= 1) {
+      expanded.push(variant);
+      continue;
+    }
+    subLines.forEach((line, idx) => {
+      expanded.push({
+        ...variant,
+        content: line,
+        createdAt: variant.createdAt + idx,
+      });
+    });
+  }
+  return expanded;
+}
+
 async function performDialogueRequestWithAntiBlankRetry(params: {
-  endpointUrl: string;
+  rawUrl: string;
   apiKey: string;
   model: string;
+  protocol?: ChatApiProfile['protocol'];
+  proxyMode?: ChatApiProfile['useProxy'];
+  useStream?: boolean;
+  autoCompatRetry?: boolean;
   messages: ApiMessagePayload[];
   temperature: number;
   topP: number;
@@ -1226,7 +1264,18 @@ async function performDialogueRequestWithAntiBlankRetry(params: {
   antiBlankRetries?: number;
   stripThinking?: boolean;
 }): Promise<
-  | { ok: true; text: string; usage: ExtractedTokenUsage }
+  | {
+      ok: true;
+      text: string;
+      usage: {
+        promptTokens: number;
+        completionTokens: number;
+        cachedTokens: number;
+        totalTokens: number;
+        isEstimated: boolean;
+      };
+      compatApplied: string[];
+    }
   | { ok: false; error: string }
 > {
   const maxRetries = Math.max(0, Math.min(3, params.antiBlankRetries ?? 1));
@@ -1235,36 +1284,31 @@ async function performDialogueRequestWithAntiBlankRetry(params: {
   const callOnce = async (
     msgs: ApiMessagePayload[],
     tempOverride?: number
-  ): Promise<
-    | { ok: true; text: string; usage: ExtractedTokenUsage }
-    | { ok: false; error: string }
-  > => {
-    const response = await fetch(params.endpointUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${params.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: params.model,
-        messages: msgs,
-        temperature: tempOverride ?? params.temperature,
-        top_p: params.topP,
-        max_tokens: params.maxTokens,
-        presence_penalty: params.presencePenalty,
-        frequency_penalty: params.frequencyPenalty,
-      }),
+  ) => {
+    const res = await executeUnifiedChatRequest({
+      rawUrl: params.rawUrl,
+      apiKey: params.apiKey,
+      model: params.model,
+      protocol: params.protocol,
+      proxyMode: params.proxyMode,
+      useStream: params.useStream ?? true,
+      autoCompatRetry: params.autoCompatRetry ?? true,
+      messages: msgs as UnifiedChatMessage[],
+      temperature: tempOverride ?? params.temperature,
+      topP: params.topP,
+      maxTokens: params.maxTokens,
+      presencePenalty: params.presencePenalty,
+      frequencyPenalty: params.frequencyPenalty,
     });
 
-    if (!response.ok) {
-      return { ok: false, error: `接口请求失败 (${response.status})` };
-    }
-
-    const data = (await response.json()) as unknown;
-    const rawExtracted = extractModelReplyText(data);
-    const cleaned = (shouldStripThinking ? stripReasoningBlocks(rawExtracted) : rawExtracted).trim();
-    const usage = extractTokenUsage(data, msgs, cleaned);
-    return { ok: true, text: cleaned, usage };
+    if (!res.ok) return res;
+    const cleaned = (shouldStripThinking ? stripReasoningBlocks(res.text) : res.text).trim();
+    return {
+      ok: true as const,
+      text: cleaned,
+      usage: res.usage,
+      compatApplied: res.compatApplied,
+    };
   };
 
   let attempt = await callOnce(params.messages);
@@ -1306,11 +1350,10 @@ export async function requestAiChatReply(params: {
   onTokenUsage?: TokenUsageCallback;
 }): Promise<{ ok: true; variants: ChatMessageVariant[] } | { ok: false; error: string }> {
   const rawUrl = (params.profile ? params.profile.apiUrl : params.settings.apiUrl).trim();
-  const apiUrl = normalizeChatCompletionsUrl(rawUrl);
   const apiKey = (params.profile ? params.profile.apiKey : params.settings.apiKey).trim();
   const model = (params.profile ? params.profile.model : params.settings.model).trim();
 
-  if (!apiUrl || !apiKey || !model) {
+  if (!rawUrl || !apiKey || !model) {
     return {
       ok: false,
       error: '请先在桌面「设置 → 聊天 API」中配置接口地址、Key 与模型名称',
@@ -1325,9 +1368,13 @@ export async function requestAiChatReply(params: {
 
   try {
     const res = await performDialogueRequestWithAntiBlankRetry({
-      endpointUrl: apiUrl,
+      rawUrl,
       apiKey,
       model,
+      protocol: params.profile?.protocol ?? params.settings.protocol ?? 'auto',
+      proxyMode: params.profile?.useProxy ?? params.settings.useProxy ?? 'auto',
+      useStream: params.profile?.useStream ?? true,
+      autoCompatRetry: params.profile?.autoCompatRetry ?? true,
       messages: params.messages,
       temperature,
       topP,
@@ -1372,10 +1419,10 @@ export async function requestAiChatReply(params: {
       ok: true,
       variants: parseAiReplyToVariants(finalContent, params.stickers),
     };
-  } catch {
+  } catch (err) {
     return {
       ok: false,
-      error: '网络请求失败，请检查接口地址或跨域设置',
+      error: `网络请求失败：${err instanceof Error ? err.message : '请检查接口地址或连接方式'}`,
     };
   }
 }
@@ -1391,13 +1438,12 @@ export async function requestStoryAiReply(params: {
   globalRegexRules?: GlobalRegexRule[];
   tavernSettings?: Partial<TavernEngineSettings>;
   onTokenUsage?: TokenUsageCallback;
-}): Promise<{ ok: true; content: string } | { ok: false; error: string }> {
+}): Promise<{ ok: true; content: string; compatApplied?: string[] } | { ok: false; error: string }> {
   const rawUrl = (params.profile ? params.profile.apiUrl : params.settings.apiUrl).trim();
-  const apiUrl = normalizeChatCompletionsUrl(rawUrl);
   const apiKey = (params.profile ? params.profile.apiKey : params.settings.apiKey).trim();
   const model = (params.profile ? params.profile.model : params.settings.model).trim();
 
-  if (!apiUrl || !apiKey || !model) {
+  if (!rawUrl || !apiKey || !model) {
     return {
       ok: false,
       error: '请先在桌面「设置 → 聊天 API」中配置接口地址、Key 与模型名称',
@@ -1412,9 +1458,13 @@ export async function requestStoryAiReply(params: {
 
   try {
     const res = await performDialogueRequestWithAntiBlankRetry({
-      endpointUrl: apiUrl,
+      rawUrl,
       apiKey,
       model,
+      protocol: params.profile?.protocol ?? params.settings.protocol ?? 'auto',
+      proxyMode: params.profile?.useProxy ?? params.settings.useProxy ?? 'auto',
+      useStream: params.profile?.useStream ?? true,
+      autoCompatRetry: params.profile?.autoCompatRetry ?? true,
       messages: params.messages,
       temperature,
       topP,
@@ -1458,11 +1508,12 @@ export async function requestStoryAiReply(params: {
     return {
       ok: true,
       content: finalContent,
+      compatApplied: res.compatApplied,
     };
-  } catch {
+  } catch (err) {
     return {
       ok: false,
-      error: '网络请求失败，请检查接口地址或跨域设置',
+      error: `网络请求失败：${err instanceof Error ? err.message : '请检查接口地址或连接方式'}`,
     };
   }
 }
@@ -1480,11 +1531,10 @@ export async function requestMessageTranslation(params: {
   if (!cleanText) return { ok: false, error: '没有可翻译的内容' };
 
   const rawUrl = (params.profile ? params.profile.apiUrl : params.settings.apiUrl).trim();
-  const apiUrl = normalizeChatCompletionsUrl(rawUrl);
   const apiKey = (params.profile ? params.profile.apiKey : params.settings.apiKey).trim();
   const model = (params.profile ? params.profile.model : params.settings.model).trim();
 
-  if (!apiUrl || !apiKey || !model) {
+  if (!rawUrl || !apiKey || !model) {
     return {
       ok: false,
       error: '请先在「设置 → 聊天 API」配置接口后再使用翻译',
@@ -1505,9 +1555,13 @@ export async function requestMessageTranslation(params: {
 
   try {
     const res = await performDialogueRequestWithAntiBlankRetry({
-      endpointUrl: apiUrl,
+      rawUrl,
       apiKey,
       model,
+      protocol: params.profile?.protocol ?? params.settings.protocol ?? 'auto',
+      proxyMode: params.profile?.useProxy ?? params.settings.useProxy ?? 'auto',
+      useStream: params.profile?.useStream ?? true,
+      autoCompatRetry: params.profile?.autoCompatRetry ?? true,
       messages: promptMessages,
       temperature: 0.3,
       topP: 0.95,
@@ -1529,7 +1583,10 @@ export async function requestMessageTranslation(params: {
     });
 
     return { ok: true, translated: res.text };
-  } catch {
-    return { ok: false, error: '翻译请求失败，请检查网络或接口设置' };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `翻译请求失败：${err instanceof Error ? err.message : '请检查网络或接口设置'}`,
+    };
   }
 }

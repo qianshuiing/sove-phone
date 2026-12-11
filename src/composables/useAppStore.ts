@@ -24,6 +24,7 @@ import type {
   ShortTermMemory,
   SplashEffectPreset,
   StickerItem,
+  StoryRoomSettings,
   StoryUiThemeId,
   TavernEngineSettings,
   TimeMode,
@@ -85,6 +86,11 @@ import {
   getPregnancyStageLabel,
 } from '../utils/islandFamilyEngine';
 import { getCharacterLocationLabel } from '../utils/islandCharacters';
+import {
+  BUILTIN_MUSIC_PLAYER_TOOL_ID,
+  createDefaultMusicPlayerTool,
+} from '../utils/toolboxEngine';
+import { useMusicPlayer } from './useMusicPlayer';
 
 const STORAGE_KEYS = {
   worldBooks: 'mini_phone_world_books_v1',
@@ -93,6 +99,7 @@ const STORAGE_KEYS = {
   groupChats: 'mini_phone_group_chats_v1',
   storyChats: 'mini_phone_story_chats_v1',
   storyThemes: 'mini_phone_story_themes_v1',
+  storyRoomSettings: 'mini_phone_story_room_settings_v1',
   memoryArchives: 'mini_phone_memory_archives_v1',
   activeArchives: 'mini_phone_active_archives_v1',
   aiSettings: 'mini_phone_ai_summary_settings_v1',
@@ -122,6 +129,7 @@ const STORAGE_KEYS = {
   tavernSettings: 'mini_phone_tavern_settings_v1',
   toolboxApps: 'mini_phone_toolbox_apps_v1',
   toolboxAppData: 'mini_phone_toolbox_data_v1',
+  musicToolboxSeeded: 'mini_phone_music_toolbox_seeded_v1',
   zcodeProjects: 'mini_phone_zcode_projects_v1',
   zcodeSkinMode: 'mini_phone_zcode_skin_v1',
   islandGuestIds: 'mini_phone_island_guests_v1',
@@ -237,18 +245,35 @@ const activeArchiveByChar = ref<Record<string, string>>(
   readStorage<Record<string, string>>(STORAGE_KEYS.activeArchives, {})
 );
 const aiSettings = ref<AiSummarySettings>(
-  readStorage<AiSummarySettings>(STORAGE_KEYS.aiSettings, {
-    apiUrl: '',
-    apiKey: '',
-    model: '',
-    availableModels: [],
-  })
+  (() => {
+    const saved = readStorage<AiSummarySettings>(STORAGE_KEYS.aiSettings, {
+      apiUrl: '',
+      apiKey: '',
+      model: '',
+      availableModels: [],
+      protocol: 'auto',
+      useProxy: 'auto',
+    });
+    return {
+      ...saved,
+      protocol: saved.protocol ?? 'auto',
+      useProxy: saved.useProxy ?? 'auto',
+    };
+  })()
 );
 
 const chatApiProfiles = ref<ChatApiProfile[]>(
   (() => {
     const saved = readStorage<ChatApiProfile[]>(STORAGE_KEYS.chatApiProfiles, []);
-    if (saved.length > 0) return saved;
+    if (saved.length > 0) {
+      return saved.map((p) => ({
+        ...p,
+        protocol: p.protocol ?? 'auto',
+        useStream: p.useStream ?? true,
+        useProxy: p.useProxy ?? 'auto',
+        autoCompatRetry: p.autoCompatRetry ?? true,
+      }));
+    }
     return [
       {
         id: 'api_default',
@@ -260,6 +285,10 @@ const chatApiProfiles = ref<ChatApiProfile[]>(
         maxTokens: 1024,
         topP: 0.95,
         availableModels: [],
+        protocol: 'auto',
+        useStream: true,
+        useProxy: 'auto',
+        autoCompatRetry: true,
         updatedAt: Date.now(),
       },
     ];
@@ -278,14 +307,24 @@ const activeChatApiProfile = computed<ChatApiProfile>(() => {
 });
 
 const imageApiSettings = ref<ImageApiSettings>(
-  readStorage<ImageApiSettings>(STORAGE_KEYS.imageApiSettings, {
-    enabled: false,
-    provider: 'openai_compatible',
-    apiUrl: '',
-    apiKey: '',
-    model: 'dall-e-3',
-    size: '1024x1024',
-  })
+  (() => {
+    const saved = readStorage<ImageApiSettings>(STORAGE_KEYS.imageApiSettings, {
+      enabled: false,
+      provider: 'auto',
+      apiUrl: '',
+      apiKey: '',
+      model: 'dall-e-3',
+      size: '1024x1024',
+      useProxy: 'auto',
+      availableModels: [],
+    });
+    return {
+      ...saved,
+      provider: saved.provider || 'auto',
+      useProxy: saved.useProxy ?? 'auto',
+      availableModels: Array.isArray(saved.availableModels) ? saved.availableModels : [],
+    };
+  })()
 );
 
 const voiceApiSettings = ref<VoiceApiSettings>(
@@ -524,6 +563,7 @@ const ALL_HOME_APPS: HomeAppId[] = [
   'toolbox',
   'zcode',
   'moments',
+  'xubuxue',
 ];
 
 export function getDesktopItemSpan(
@@ -798,6 +838,7 @@ const DEFAULT_TAVERN_SETTINGS: TavernEngineSettings = {
   stripThinking: true,
   showQuickReplyBar: true,
   translateTargetLang: '简体中文',
+  chatManualTriggerMode: true,
 };
 
 const DEFAULT_STARTER_REGEX_RULES: GlobalRegexRule[] = [
@@ -906,7 +947,36 @@ const tavernSettings = ref<TavernEngineSettings>({
 });
 
 const toolboxApps = ref<ToolboxApp[]>(
-  readStorage<ToolboxApp[]>(STORAGE_KEYS.toolboxApps, [])
+  (() => {
+    const saved = readStorage<ToolboxApp[]>(STORAGE_KEYS.toolboxApps, []);
+    let seeded = false;
+    try {
+      seeded = window.localStorage.getItem(STORAGE_KEYS.musicToolboxSeeded) === '1';
+    } catch {
+      seeded = false;
+    }
+    const hasMusic = saved.some(
+      (item) => item.nativeRunner === 'music_player' || item.id === BUILTIN_MUSIC_PLAYER_TOOL_ID
+    );
+    if (!seeded && !hasMusic) {
+      const next = [createDefaultMusicPlayerTool(), ...saved];
+      writeStorage(STORAGE_KEYS.toolboxApps, next);
+      try {
+        window.localStorage.setItem(STORAGE_KEYS.musicToolboxSeeded, '1');
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    }
+    if (!seeded) {
+      try {
+        window.localStorage.setItem(STORAGE_KEYS.musicToolboxSeeded, '1');
+      } catch {
+        // Ignore storage errors
+      }
+    }
+    return saved;
+  })()
 );
 
 const toolboxAppData = ref<Record<string, Record<string, string>>>(
@@ -1007,12 +1077,28 @@ const momentsActivityMeta = ref<MomentsActivityMeta>(
   })
 );
 
+const DEFAULT_STORY_ROOM_SETTINGS: StoryRoomSettings = {
+  statusBarProtocolEnabled: false,
+  dialogueHighlightEnabled: true,
+  hideInlineStatusBar: true,
+  customCss: '',
+  immersiveMode: false,
+  syncedChatThemeId: '',
+};
+
+const storyRoomSettingsByChar = ref<Record<string, StoryRoomSettings>>(
+  readStorage<Record<string, StoryRoomSettings>>(STORAGE_KEYS.storyRoomSettings, {})
+);
+
 watch(worldBooks, (val) => writeStorage(STORAGE_KEYS.worldBooks, val), { deep: true });
 watch(characters, (val) => writeStorage(STORAGE_KEYS.characters, val), { deep: true });
 watch(singleChats, (val) => writeStorage(STORAGE_KEYS.singleChats, val), { deep: true });
 watch(groupChats, (val) => writeStorage(STORAGE_KEYS.groupChats, val), { deep: true });
 watch(storyChats, (val) => writeStorage(STORAGE_KEYS.storyChats, val), { deep: true });
 watch(storyThemeByChar, (val) => writeStorage(STORAGE_KEYS.storyThemes, val), { deep: true });
+watch(storyRoomSettingsByChar, (val) => writeStorage(STORAGE_KEYS.storyRoomSettings, val), {
+  deep: true,
+});
 watch(memoryArchives, (val) => writeStorage(STORAGE_KEYS.memoryArchives, val), { deep: true });
 watch(activeArchiveByChar, (val) => writeStorage(STORAGE_KEYS.activeArchives, val), { deep: true });
 watch(chatApiProfiles, (val) => writeStorage(STORAGE_KEYS.chatApiProfiles, val), { deep: true });
@@ -1136,6 +1222,11 @@ export function useAppStore() {
       const nextThemes = { ...storyThemeByChar.value };
       delete nextThemes[characterId];
       storyThemeByChar.value = nextThemes;
+    }
+    if (storyRoomSettingsByChar.value[characterId]) {
+      const nextRoomSettings = { ...storyRoomSettingsByChar.value };
+      delete nextRoomSettings[characterId];
+      storyRoomSettingsByChar.value = nextRoomSettings;
     }
     if (chatThemeByChar.value[characterId]) {
       const nextChatThemes = { ...chatThemeByChar.value };
@@ -1350,6 +1441,23 @@ export function useAppStore() {
     return matched;
   }
 
+  function resolveEffectiveSummaryAiSettings(): AiSummarySettings {
+    const s = aiSettings.value;
+    if (s.apiUrl.trim() && s.apiKey.trim() && s.model.trim()) {
+      return s;
+    }
+    const profile = activeChatApiProfile.value;
+    if (profile && profile.apiUrl.trim() && profile.apiKey.trim() && profile.model.trim()) {
+      return {
+        ...s,
+        apiUrl: profile.apiUrl,
+        apiKey: profile.apiKey,
+        model: profile.model,
+      };
+    }
+    return s;
+  }
+
   async function summarizeSingleChatForCharacter(
     characterId: string,
     options?: { archiveId?: string; force?: boolean }
@@ -1383,7 +1491,7 @@ export function useAppStore() {
       sourceType: 'single',
       sourceChatId: characterId,
       sourceChatTitle: `${character.name}（单人聊天）`,
-      aiSettings: aiSettings.value,
+      aiSettings: resolveEffectiveSummaryAiSettings(),
     });
 
     saveArchive({
@@ -1437,7 +1545,7 @@ export function useAppStore() {
         sourceType: 'group',
         sourceChatId: groupId,
         sourceChatTitle: `${group.name}（群聊）`,
-        aiSettings: aiSettings.value,
+        aiSettings: resolveEffectiveSummaryAiSettings(),
       });
 
       saveArchive({
@@ -1478,7 +1586,8 @@ export function useAppStore() {
     if (unsummarized.length === 0) {
       return { summarized: false, count: 0, usedAiApi: false };
     }
-    if (!options?.force && unsummarized.length < archive.summaryThreshold) {
+    const effectiveStoryThreshold = Math.max(4, Math.min(archive.summaryThreshold || 8, 8));
+    if (!options?.force && unsummarized.length < effectiveStoryThreshold) {
       return { summarized: false, count: 0, usedAiApi: false };
     }
 
@@ -1489,7 +1598,7 @@ export function useAppStore() {
       sourceType: 'story',
       sourceChatId: storyChatKey,
       sourceChatTitle: `${character.name}（剧情模式）`,
-      aiSettings: aiSettings.value,
+      aiSettings: resolveEffectiveSummaryAiSettings(),
     });
 
     saveArchive({
@@ -1526,6 +1635,7 @@ export function useAppStore() {
     stickerName?: string;
     imageUrl?: string;
     imagePrompt?: string;
+    createdAt?: number;
   }
 
   function extractVariantFromMessage(msg: ChatMessage): ChatMessageVariant {
@@ -1561,7 +1671,7 @@ export function useAppStore() {
   }
 
   function buildChatMessage(input: RichMessageInput): ChatMessage {
-    const now = Date.now();
+    const now = input.createdAt ?? getEffectiveNow(timeSettings.value).getTime();
     const msgType = input.messageType ?? 'text';
     const initialVariant: ChatMessageVariant = {
       messageType: msgType,
@@ -1662,6 +1772,28 @@ export function useAppStore() {
     storyThemeByChar.value = {
       ...storyThemeByChar.value,
       [characterId]: themeId,
+    };
+  }
+
+  function getStoryRoomSettings(characterId: string): StoryRoomSettings {
+    const saved = storyRoomSettingsByChar.value[characterId];
+    return {
+      ...DEFAULT_STORY_ROOM_SETTINGS,
+      ...(saved ?? {}),
+    };
+  }
+
+  function updateStoryRoomSettings(
+    characterId: string,
+    patch: Partial<StoryRoomSettings>
+  ) {
+    const prev = getStoryRoomSettings(characterId);
+    storyRoomSettingsByChar.value = {
+      ...storyRoomSettingsByChar.value,
+      [characterId]: {
+        ...prev,
+        ...patch,
+      },
     };
   }
 
@@ -2826,6 +2958,10 @@ export function useAppStore() {
   }
 
   function deleteToolboxApp(toolId: string) {
+    const target = toolboxApps.value.find((item) => item.id === toolId);
+    if (target?.nativeRunner === 'music_player') {
+      useMusicPlayer().stopAndDismissSession();
+    }
     toolboxApps.value = toolboxApps.value.filter((item) => item.id !== toolId);
     unpinToolFromDesktop(toolId);
     if (toolboxAppData.value[toolId]) {
@@ -4556,5 +4692,8 @@ export function useAppStore() {
     deleteMomentsPost,
     updateMomentsActivityMeta,
     recordMomentsInteractionToMemory,
+    storyRoomSettingsByChar,
+    getStoryRoomSettings,
+    updateStoryRoomSettings,
   };
 }

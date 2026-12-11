@@ -140,12 +140,27 @@ const childScreenMarkers = ref<ChildScreenMarkerItem[]>([]);
 const museumTagMarker = ref<MuseumTagMarker | null>(null);
 const userScreenMarker = ref<UserScreenMarkerItem | null>(null);
 const liveCharPosMap = new Map<string, { x: number; y: number; z: number; nextIdleMoveAt: number }>();
+const charActionDwellMsMap = new Map<string, number>();
+const childActionTimingMap = new Map<string, { lastAt: number; dwellMs: number }>();
 const liveUserPos = {
   x: store.islandUserState.value.x,
   y: 0.05,
   z: store.islandUserState.value.z,
 };
-let lastInteractionRequestAt = 0;
+let lastInteractionRequestAt = Date.now() - 8 * 60_000;
+
+function pickActionDwellMs(): number {
+  return (12 + Math.random() * 6) * 60_000;
+}
+
+function getCharActionDwellMs(charId: string): number {
+  let ms = charActionDwellMsMap.get(charId);
+  if (!ms) {
+    ms = pickActionDwellMs();
+    charActionDwellMsMap.set(charId, ms);
+  }
+  return ms;
+}
 
 const SEASON_OPTIONS: ReadonlyArray<{ id: IslandSeason; label: string }> = [
   { id: 'spring', label: '春' },
@@ -224,13 +239,14 @@ function ensureGuestStates() {
         x: st.x,
         y: ground ? ground.y : 0.05,
         z: st.z,
-        nextIdleMoveAt: Date.now() + 8000 + idx * 2500,
+        nextIdleMoveAt: Date.now() + 35_000 + idx * 12_000,
       });
     }
   });
   for (const key of Array.from(liveCharPosMap.keys())) {
     if (!guestCharacters.value.some((c) => c.id === key)) {
       liveCharPosMap.delete(key);
+      charActionDwellMsMap.delete(key);
     }
   }
 }
@@ -611,7 +627,9 @@ onMounted(() => {
       const cur = store.islandCharacterStates.value[char.id];
       if (!cur) continue;
       if (cur.giftMoodUntil && now < cur.giftMoodUntil) continue;
-      if (now - cur.updatedAt >= 12000) {
+      const dwellMs = getCharActionDwellMs(char.id);
+      if (now - cur.updatedAt >= dwellMs) {
+        charActionDwellMsMap.set(char.id, pickActionDwellMs());
         const next = createNextAutonomousIslandState(
           cur,
           weather.value,
@@ -641,9 +659,9 @@ onMounted(() => {
       !activeGuestCardId.value &&
       !showBoatMenu.value &&
       !showEnvPanel.value &&
-      now - lastInteractionRequestAt >= 20_000;
+      now - lastInteractionRequestAt >= 12 * 60_000;
 
-    if (canPopupRequest && Math.random() < 0.45) {
+    if (canPopupRequest && Math.random() < 0.16) {
       const candidates = guestCharacters.value.filter((c) => {
         const st = store.islandCharacterStates.value[c.id];
         return st && (!st.giftMoodUntil || now >= st.giftMoodUntil);
@@ -666,10 +684,20 @@ onMounted(() => {
       }
     }
 
-    // Periodically sync time-based pregnancy/child progress & child autonomous status
+    // Periodically sync time-based pregnancy/child progress & unhurried child autonomous status
     store.syncFamilyProgressByPhoneTime();
     for (const kid of store.islandChildren.value) {
-      if (Math.random() < 0.35) {
+      let timing = childActionTimingMap.get(kid.id);
+      if (!timing) {
+        timing = {
+          lastAt: now - Math.floor(Math.random() * 6 * 60_000),
+          dwellMs: pickActionDwellMs(),
+        };
+        childActionTimingMap.set(kid.id, timing);
+      }
+      if (now - timing.lastAt >= timing.dwellMs) {
+        timing.lastAt = now;
+        timing.dwellMs = pickActionDwellMs();
         const act = pickChildAutonomousActivity(kid);
         store.updateChildProfile(kid.id, {
           statusText: act.text,
@@ -677,7 +705,7 @@ onMounted(() => {
         });
       }
     }
-  }, 4000);
+  }, 10_000);
 
   // Sync phone-time family progress on island entry & display departure return report
   store.syncFamilyProgressByPhoneTime();
@@ -850,7 +878,7 @@ onMounted(() => {
       let live = liveCharPosMap.get(char.id);
       if (!live) {
         const g = houseExterior.groundHeightAt(st.x, st.z);
-        live = { x: st.x, y: g.y, z: st.z, nextIdleMoveAt: nowMs + 6000 };
+        live = { x: st.x, y: g.y, z: st.z, nextIdleMoveAt: nowMs + 35_000 + Math.random() * 25_000 };
         liveCharPosMap.set(char.id, live);
       } else if (Math.hypot(st.x - live.x, st.z - live.z) > 12) {
         const g = houseExterior.groundHeightAt(st.x, st.z);
@@ -863,7 +891,7 @@ onMounted(() => {
       const dz = st.targetZ - live.z;
       const dist = Math.hypot(dx, dz);
       if (dist > 0.15) {
-        const step = Math.min(dist, dt * 1.45);
+        const step = Math.min(dist, dt * 0.52);
         const nx = live.x + (dx / dist) * step;
         const nz = live.z + (dz / dist) * step;
         const g = houseExterior.groundHeightAt(nx, nz);
@@ -873,7 +901,7 @@ onMounted(() => {
           live.y = g.y;
         }
       } else if (nowMs >= live.nextIdleMoveAt) {
-        live.nextIdleMoveAt = nowMs + 5500 + Math.random() * 4500;
+        live.nextIdleMoveAt = nowMs + 45_000 + Math.random() * 55_000;
         const pt = pickPointInZone(st.zoneId, houseExterior.groundHeightAt);
         store.setIslandCharacterState(char.id, {
           ...st,

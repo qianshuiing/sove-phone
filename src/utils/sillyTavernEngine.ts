@@ -15,92 +15,228 @@ import { getEffectiveNow } from './timeEngine';
 // 1. API Endpoint Normalizers (RikkaHub / SillyTavern 兼容路径自动补全)
 // ==========================================
 
-export function normalizeChatCompletionsUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  if (/\/(chat\/completions|completions|messages|generateContent)$/i.test(trimmed)) {
-    return trimmed;
-  }
-  if (/\/v\d+(beta\d*)?$/i.test(trimmed)) {
-    return `${trimmed}/chat/completions`;
-  }
-  // Base domain without /v1 (e.g. https://api.openai.com or https://proxy.example.com)
+export type ResolvedApiProtocol = 'openai' | 'gemini' | 'claude';
+
+function sanitizeEndpointUrl(rawUrl: string): {
+  baseAndPath: string;
+  search: string;
+  isRootPath: boolean;
+} | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return null;
+  const withoutHash = trimmed.split('#')[0].trim();
   try {
-    const parsed = new URL(trimmed);
-    if (!parsed.pathname || parsed.pathname === '/') {
-      return `${trimmed}/v1/chat/completions`;
-    }
+    const parsed = new URL(withoutHash);
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    const isRootPath = !cleanPath || cleanPath === '';
+    return {
+      baseAndPath: `${parsed.origin}${cleanPath}`,
+      search: parsed.search || '',
+      isRootPath,
+    };
   } catch {
-    // Non-standard relative or custom URL; fall through
+    const qIdx = withoutHash.indexOf('?');
+    const basePart = (qIdx >= 0 ? withoutHash.slice(0, qIdx) : withoutHash).replace(/\/+$/, '');
+    const searchPart = qIdx >= 0 ? withoutHash.slice(qIdx) : '';
+    return {
+      baseAndPath: basePart,
+      search: searchPart,
+      isRootPath: false,
+    };
   }
-  return `${trimmed}/chat/completions`;
 }
 
-export function normalizeModelsUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  if (/\/models$/i.test(trimmed)) return trimmed;
-  if (/\/chat\/completions$/i.test(trimmed)) {
-    return trimmed.replace(/\/chat\/completions$/i, '/models');
+export function resolveApiProtocol(
+  rawUrl: string,
+  configured?: 'auto' | ResolvedApiProtocol
+): ResolvedApiProtocol {
+  if (configured && configured !== 'auto') return configured;
+  const lower = rawUrl.trim().toLowerCase();
+  if (!lower) return 'openai';
+  if (
+    lower.includes('/v1beta/openai') ||
+    lower.includes('/openai/') ||
+    lower.endsWith('/openai')
+  ) {
+    return 'openai';
   }
-  if (/\/completions$/i.test(trimmed)) {
-    return trimmed.replace(/\/completions$/i, '/models');
+  if (
+    lower.includes('generativelanguage.googleapis.com') ||
+    /:(stream)?generatecontent\b/i.test(lower)
+  ) {
+    return 'gemini';
   }
-  if (/\/v\d+(beta\d*)?$/i.test(trimmed)) {
-    return `${trimmed}/models`;
+  if (
+    lower.includes('api.anthropic.com') ||
+    /\/v1\/messages(?:\?|$)/i.test(lower) ||
+    /\/messages(?:\?|$)/i.test(lower)
+  ) {
+    return 'claude';
   }
-  try {
-    const parsed = new URL(trimmed);
-    if (!parsed.pathname || parsed.pathname === '/') {
-      return `${trimmed}/v1/models`;
-    }
-  } catch {
-    // Fall through
-  }
-  return `${trimmed}/models`;
+  return 'openai';
 }
 
-export function normalizeImagesUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  if (/\/images\/(generations|edits|variations)$/i.test(trimmed)) {
-    return trimmed;
-  }
-  if (/\/chat\/completions$/i.test(trimmed)) {
-    return trimmed;
-  }
-  if (/\/v\d+(beta\d*)?$/i.test(trimmed)) {
-    return `${trimmed}/images/generations`;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (!parsed.pathname || parsed.pathname === '/') {
-      return `${trimmed}/v1/images/generations`;
+export function normalizeChatCompletionsUrl(
+  rawUrl: string,
+  protocol: 'auto' | ResolvedApiProtocol = 'auto',
+  model = ''
+): string {
+  const parts = sanitizeEndpointUrl(rawUrl);
+  if (!parts) return '';
+  const { baseAndPath, search, isRootPath } = parts;
+  const effectiveProto = resolveApiProtocol(rawUrl, protocol);
+
+  if (effectiveProto === 'gemini') {
+    if (/:(stream)?generatecontent$/i.test(baseAndPath)) {
+      return `${baseAndPath}${search}`;
     }
-  } catch {
-    // Fall through
+    const cleanModel = model.trim().replace(/^models\//i, '') || 'gemini-2.5-flash';
+    let prefix = baseAndPath;
+    if (/\/models$/i.test(prefix)) {
+      prefix = `${prefix}/${encodeURIComponent(cleanModel)}:generateContent`;
+    } else if (/\/v1(?:beta\d*|alpha\d*)?$/i.test(prefix)) {
+      prefix = `${prefix}/models/${encodeURIComponent(cleanModel)}:generateContent`;
+    } else if (isRootPath) {
+      prefix = `${prefix}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+    } else {
+      prefix = `${prefix}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent`;
+    }
+    return `${prefix}${search}`;
   }
-  return `${trimmed}/images/generations`;
+
+  if (effectiveProto === 'claude') {
+    if (/\/messages$/i.test(baseAndPath)) {
+      return `${baseAndPath}${search}`;
+    }
+    if (/\/v\d+(?:beta\d*)?$/i.test(baseAndPath)) {
+      return `${baseAndPath}/messages${search}`;
+    }
+    if (isRootPath) {
+      return `${baseAndPath}/v1/messages${search}`;
+    }
+    return `${baseAndPath}/messages${search}`;
+  }
+
+  if (/\/(chat\/completions|completions|responses|messages)$/i.test(baseAndPath)) {
+    return `${baseAndPath}${search}`;
+  }
+  if (/:(stream)?generatecontent$/i.test(baseAndPath)) {
+    return `${baseAndPath}${search}`;
+  }
+  if (/\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(baseAndPath) || /\/openai$/i.test(baseAndPath)) {
+    return `${baseAndPath}/chat/completions${search}`;
+  }
+  if (isRootPath) {
+    return `${baseAndPath}/v1/chat/completions${search}`;
+  }
+  return `${baseAndPath}/chat/completions${search}`;
+}
+
+export function normalizeModelsUrl(
+  rawUrl: string,
+  protocol: 'auto' | ResolvedApiProtocol = 'auto'
+): string {
+  const parts = sanitizeEndpointUrl(rawUrl);
+  if (!parts) return '';
+  const { baseAndPath, search, isRootPath } = parts;
+  const effectiveProto = resolveApiProtocol(rawUrl, protocol);
+
+  if (effectiveProto === 'gemini') {
+    if (/\/models$/i.test(baseAndPath)) return `${baseAndPath}${search}`;
+    if (/\/models\/[^/]+:(?:stream)?generatecontent$/i.test(baseAndPath)) {
+      const stripped = baseAndPath.replace(/\/models\/[^/]+:(?:stream)?generatecontent$/i, '/models');
+      return `${stripped}${search}`;
+    }
+    if (/\/v1(?:beta\d*|alpha\d*)?$/i.test(baseAndPath)) {
+      return `${baseAndPath}/models${search}`;
+    }
+    return `${baseAndPath}/v1beta/models${search}`;
+  }
+
+  if (/\/models$/i.test(baseAndPath)) return `${baseAndPath}${search}`;
+  if (/\/chat\/completions$/i.test(baseAndPath)) {
+    return `${baseAndPath.replace(/\/chat\/completions$/i, '/models')}${search}`;
+  }
+  if (/\/completions$/i.test(baseAndPath)) {
+    return `${baseAndPath.replace(/\/completions$/i, '/models')}${search}`;
+  }
+  if (/\/responses$/i.test(baseAndPath)) {
+    return `${baseAndPath.replace(/\/responses$/i, '/models')}${search}`;
+  }
+  if (/\/messages$/i.test(baseAndPath)) {
+    return `${baseAndPath.replace(/\/messages$/i, '/models')}${search}`;
+  }
+  if (/\/images\/(?:generations|edits|variations)$/i.test(baseAndPath)) {
+    return `${baseAndPath.replace(/\/images\/(?:generations|edits|variations)$/i, '/models')}${search}`;
+  }
+  if (/\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(baseAndPath) || /\/openai$/i.test(baseAndPath)) {
+    return `${baseAndPath}/models${search}`;
+  }
+  if (isRootPath) {
+    return `${baseAndPath}/v1/models${search}`;
+  }
+  return `${baseAndPath}/models${search}`;
+}
+
+export function normalizeImagesUrl(
+  rawUrl: string,
+  provider: string = 'auto',
+  model: string = ''
+): string {
+  const parts = sanitizeEndpointUrl(rawUrl);
+  if (!parts) return '';
+  const { baseAndPath, search, isRootPath } = parts;
+
+  if (provider === 'gemini_native') {
+    if (/:(stream)?generatecontent$/i.test(baseAndPath)) {
+      return `${baseAndPath}${search}`;
+    }
+    const cleanModel = model.trim().replace(/^models\//i, '') || 'gemini-2.5-flash-image';
+    if (/\/models$/i.test(baseAndPath)) {
+      return `${baseAndPath}/${encodeURIComponent(cleanModel)}:generateContent${search}`;
+    }
+    if (/\/v1(?:beta\d*|alpha\d*)?$/i.test(baseAndPath)) {
+      return `${baseAndPath}/models/${encodeURIComponent(cleanModel)}:generateContent${search}`;
+    }
+    return `${baseAndPath}/v1beta/models/${encodeURIComponent(cleanModel)}:generateContent${search}`;
+  }
+
+  if (provider === 'chat_proxy') {
+    return normalizeChatCompletionsUrl(rawUrl, 'openai', model);
+  }
+
+  if (/\/images\/(generations|edits|variations)$/i.test(baseAndPath)) {
+    return `${baseAndPath}${search}`;
+  }
+  if (/\/chat\/completions$/i.test(baseAndPath)) {
+    return `${baseAndPath}${search}`;
+  }
+  if (/:(stream)?generatecontent$/i.test(baseAndPath)) {
+    return `${baseAndPath}${search}`;
+  }
+  if (/\/v\d+(?:beta\d*)?(?:\/openai)?$/i.test(baseAndPath) || /\/openai$/i.test(baseAndPath)) {
+    return `${baseAndPath}/images/generations${search}`;
+  }
+  if (isRootPath) {
+    return `${baseAndPath}/v1/images/generations${search}`;
+  }
+  return `${baseAndPath}/images/generations${search}`;
 }
 
 export function normalizeTtsUrl(rawUrl: string): string {
-  const trimmed = rawUrl.trim().replace(/\/+$/, '');
-  if (!trimmed) return '';
-  if (/\/(audio\/speech|tts|synthesize)$/i.test(trimmed)) {
-    return trimmed;
+  const parts = sanitizeEndpointUrl(rawUrl);
+  if (!parts) return '';
+  const { baseAndPath, search, isRootPath } = parts;
+  if (/\/(audio\/speech|tts|synthesize)$/i.test(baseAndPath)) {
+    return `${baseAndPath}${search}`;
   }
-  if (/\/v\d+(beta\d*)?$/i.test(trimmed)) {
-    return `${trimmed}/audio/speech`;
+  if (/\/v\d+(?:beta\d*)?$/i.test(baseAndPath)) {
+    return `${baseAndPath}/audio/speech${search}`;
   }
-  try {
-    const parsed = new URL(trimmed);
-    if (!parsed.pathname || parsed.pathname === '/') {
-      return `${trimmed}/v1/audio/speech`;
-    }
-  } catch {
-    // Fall through
+  if (isRootPath) {
+    return `${baseAndPath}/v1/audio/speech${search}`;
   }
-  return `${trimmed}/audio/speech`;
+  return `${baseAndPath}/audio/speech${search}`;
 }
 
 export function normalizeMiniMaxT2aUrl(rawUrl: string, groupId?: string): string {

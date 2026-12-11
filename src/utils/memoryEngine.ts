@@ -10,11 +10,8 @@ import type {
   RawChatBinding,
   ShortTermMemory,
 } from '../types/models';
-import {
-  extractModelReplyText,
-  normalizeChatCompletionsUrl,
-  stripReasoningBlocks,
-} from './sillyTavernEngine';
+import { executeUnifiedChatRequest } from './apiTransportEngine';
+import { stripReasoningBlocks } from './sillyTavernEngine';
 
 function genId(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -180,10 +177,10 @@ async function requestAiSummary(
   sourceChatTitle: string,
   settings: AiSummarySettings
 ): Promise<AiSummaryPayload | null> {
-  const apiUrl = normalizeChatCompletionsUrl(settings.apiUrl);
+  const rawUrl = settings.apiUrl.trim();
   const apiKey = settings.apiKey.trim();
   const model = settings.model.trim();
-  if (!apiUrl || !apiKey || !model) return null;
+  if (!rawUrl || !apiKey || !model) return null;
 
   const existingIndexed = archive.indexedMemories.map((m) => ({
     id: m.id,
@@ -217,21 +214,19 @@ async function requestAiSummary(
   ].join('\n\n');
 
   try {
-    const response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.3,
-      }),
+    const res = await executeUnifiedChatRequest({
+      rawUrl,
+      apiKey,
+      model,
+      protocol: settings.protocol ?? 'auto',
+      proxyMode: settings.useProxy ?? 'auto',
+      useStream: false,
+      autoCompatRetry: true,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.3,
     });
-    if (!response.ok) return null;
-    const json = (await response.json()) as unknown;
-    const rawContent = stripReasoningBlocks(extractModelReplyText(json));
+    if (!res.ok) return null;
+    const rawContent = stripReasoningBlocks(res.text);
     if (!rawContent) return null;
     const cleaned = rawContent
       .replace(/^```json\s*/i, '')

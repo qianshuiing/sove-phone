@@ -12,6 +12,7 @@ import {
   Download,
   Droplets,
   Feather,
+  GraduationCap,
   ImagePlus,
   LayoutGrid,
   MessageCircle,
@@ -47,8 +48,10 @@ import type { HomeAppId } from '../types/navigation';
 import {
   CHAT_BUBBLE_PRESET_TEMPLATES,
   CHAT_THEME_STARTER_CSS,
+  convertSillyTavernThemeToPresets,
   DEFAULT_CHAT_VISUAL,
   DEFAULT_GLOBAL_VISUAL,
+  detectSillyTavernThemeJson,
   exportChatThemeJson,
   exportGlobalThemeJson,
   GLOBAL_THEME_STARTER_CSS,
@@ -118,6 +121,7 @@ const APP_ICON_ITEMS: Array<{ id: HomeAppId; label: string }> = [
   { id: 'toolbox', label: '工具箱' },
   { id: 'zcode', label: '工作吧' },
   { id: 'moments', label: '圈子' },
+  { id: 'xubuxue', label: '学不学' },
 ];
 const iconFileInput = ref<HTMLInputElement | null>(null);
 const uploadingIconAppId = ref<HomeAppId | null>(null);
@@ -167,6 +171,8 @@ const widgetDraft = ref<CustomWidgetTemplate>({
   imageUrl: '',
   html: WIDGET_STARTER_HTML,
   css: WIDGET_STARTER_CSS,
+  frameless: true,
+  autoScale: true,
   updatedAt: Date.now(),
 });
 const widgetFileInput = ref<HTMLInputElement | null>(null);
@@ -311,6 +317,26 @@ function handleExportGlobalTheme() {
   notice.value = { ok: true, text: '已导出桌面主题 JSON' };
 }
 
+function tryImportSillyTavernTheme(rawText: string): boolean {
+  const parsed = JSON.parse(rawText) as unknown;
+  if (!detectSillyTavernThemeJson(parsed)) return false;
+  const { globalTheme, chatTheme } = convertSillyTavernThemeToPresets(
+    parsed as Record<string, unknown>,
+    (prefix) => createId(prefix)
+  );
+  saveGlobalTheme(globalTheme);
+  setActiveGlobalTheme(globalTheme.id);
+  editingGlobalId.value = globalTheme.id;
+  saveChatTheme(chatTheme);
+  editingChatThemeId.value = chatTheme.id;
+  const rawName = String((parsed as Record<string, unknown>).name || '酒馆主题').trim();
+  notice.value = {
+    ok: true,
+    text: `已同步导入酒馆主题「${rawName}」为桌面全局主题与聊天皮肤`,
+  };
+  return true;
+}
+
 function handleImportGlobalThemeFile(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
@@ -319,7 +345,9 @@ function handleImportGlobalThemeFile(event: Event) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const imported = parseGlobalThemeImportJson(String(reader.result || ''), () =>
+      const rawText = String(reader.result || '');
+      if (tryImportSillyTavernTheme(rawText)) return;
+      const imported = parseGlobalThemeImportJson(rawText, () =>
         createId('gtheme')
       );
       saveGlobalTheme(imported);
@@ -395,7 +423,9 @@ function handleImportChatThemeFile(event: Event) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const imported = parseChatThemeImportJson(String(reader.result || ''), () =>
+      const rawText = String(reader.result || '');
+      if (tryImportSillyTavernTheme(rawText)) return;
+      const imported = parseChatThemeImportJson(rawText, () =>
         createId('ctheme')
       );
       saveChatTheme(imported);
@@ -432,13 +462,19 @@ function startNewWidget() {
     imageUrl: '',
     html: WIDGET_STARTER_HTML,
     css: WIDGET_STARTER_CSS,
+    frameless: true,
+    autoScale: true,
     updatedAt: Date.now(),
   };
 }
 
 function editExistingWidget(widget: CustomWidgetTemplate) {
   editingWidgetId.value = widget.id;
-  widgetDraft.value = { ...widget };
+  widgetDraft.value = {
+    ...widget,
+    frameless: widget.frameless ?? Boolean(widget.html.trim()),
+    autoScale: widget.autoScale !== false,
+  };
   notice.value = null;
 }
 
@@ -838,12 +874,12 @@ function handleResetSplashSettings() {
               </button>
               <button
                 type="button"
-                title="导入主题 JSON"
+                title="导入桌面或 SillyTavern 酒馆主题 JSON"
                 class="flex min-h-[38px] items-center gap-1 rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs font-medium text-theme-ink-muted hover:bg-theme-tint-hover hover:text-theme-ink"
                 @click="globalThemeImportInput?.click()"
               >
                 <Upload :size="13" />
-                <span>导入</span>
+                <span>导入/酒馆</span>
               </button>
               <button
                 v-if="globalThemes.length > 1"
@@ -1127,7 +1163,11 @@ function handleResetSplashSettings() {
                     color: selectedChatVisual.charBubbleText || 'var(--theme-ink)',
                   }"
                 >
-                  窗外起雾了，等下要一起去热饮店吗？
+                  <span
+                    class="italic"
+                    :style="selectedChatVisual.italicsTextColor ? { color: selectedChatVisual.italicsTextColor } : undefined"
+                  >*他推开窗看了一眼雨幕*</span>
+                  <span :style="selectedChatVisual.quoteTextColor ? { color: selectedChatVisual.quoteTextColor } : undefined">“窗外起雾了，要一起去热饮店吗？”</span>
                 </div>
               </div>
 
@@ -1175,11 +1215,12 @@ function handleResetSplashSettings() {
             </button>
             <button
               type="button"
-              class="flex min-h-[38px] items-center gap-1 rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs font-medium text-theme-ink-muted"
+              title="导入聊天皮肤或 SillyTavern 酒馆主题 JSON"
+              class="flex min-h-[38px] items-center gap-1 rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs font-medium text-theme-ink-muted hover:text-theme-ink"
               @click="chatThemeImportInput?.click()"
             >
               <Upload :size="13" />
-              <span>导入</span>
+              <span>导入/酒馆</span>
             </button>
           </div>
 
@@ -1245,11 +1286,11 @@ function handleResetSplashSettings() {
           <!-- Bubble Color Overrides -->
           <div class="space-y-2 border-t border-theme-border pt-3">
             <div class="flex items-center justify-between">
-              <span class="text-xs font-medium text-theme-accent-deep">双侧气泡配色（留空跟随全局主题）</span>
+              <span class="text-xs font-medium text-theme-accent-deep">气泡与台词配色（兼容酒馆引号 / 斜体色）</span>
               <button
                 type="button"
                 class="flex items-center gap-1 text-[11px] text-theme-ink-muted hover:text-theme-ink"
-                @click="patchSelectedChatVisual({ userBubbleBg: '', userBubbleText: '', charBubbleBg: '', charBubbleText: '' })"
+                @click="patchSelectedChatVisual({ userBubbleBg: '', userBubbleText: '', charBubbleBg: '', charBubbleText: '', quoteTextColor: '', italicsTextColor: '' })"
               >
                 <RotateCcw :size="11" />
                 <span>还原配色</span>
@@ -1290,6 +1331,24 @@ function handleResetSplashSettings() {
                   :value="selectedChatVisual.charBubbleText.startsWith('#') ? selectedChatVisual.charBubbleText : activeThemePalette.ink"
                   class="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
                   @input="patchSelectedChatVisual({ charBubbleText: ($event.target as HTMLInputElement).value })"
+                />
+              </label>
+              <label class="flex items-center justify-between rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-[11px] text-theme-ink">
+                <span>引号台词色</span>
+                <input
+                  type="color"
+                  :value="selectedChatVisual.quoteTextColor.startsWith('#') ? selectedChatVisual.quoteTextColor : activeThemePalette.accentDeep"
+                  class="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                  @input="patchSelectedChatVisual({ quoteTextColor: ($event.target as HTMLInputElement).value })"
+                />
+              </label>
+              <label class="flex items-center justify-between rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5 text-[11px] text-theme-ink">
+                <span>斜体动作色</span>
+                <input
+                  type="color"
+                  :value="selectedChatVisual.italicsTextColor.startsWith('#') ? selectedChatVisual.italicsTextColor : activeThemePalette.inkMuted"
+                  class="h-6 w-7 cursor-pointer rounded border-0 bg-transparent p-0"
+                  @input="patchSelectedChatVisual({ italicsTextColor: ($event.target as HTMLInputElement).value })"
                 />
               </label>
             </div>
@@ -1395,7 +1454,7 @@ function handleResetSplashSettings() {
                 class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 font-mono text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
               />
               <p class="text-[11px] leading-relaxed text-theme-ink-muted">
-                可用选择器：.chat-header · .chat-message-list · .chat-bubble-user · .chat-bubble-char · .chat-input-bar
+                可用选择器：.chat-header · .chat-message-list · .chat-bubble-user · .chat-bubble-char · .chat-quote-text · .chat-italics-text · .chat-input-bar（自动兼容酒馆 #bg1 / #chat / .mes / --SmartTheme*）
               </p>
             </div>
           </div>
@@ -1632,6 +1691,9 @@ function handleResetSplashSettings() {
                 重置模板
               </button>
             </div>
+            <p class="mt-0.5 text-[11px] text-theme-ink-muted">
+              可直接粘贴 Mufy 小组件代码，内联 &lt;style&gt; 与安全 &lt;svg&gt; 图标会自动解析生效。
+            </p>
             <textarea
               v-model="widgetDraft.html"
               rows="4"
@@ -1646,6 +1708,34 @@ function handleResetSplashSettings() {
               rows="4"
               class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg p-2 font-mono text-xs text-theme-ink focus:outline-none"
             />
+          </div>
+
+          <div class="grid grid-cols-1 gap-2 rounded-2xl border border-theme-border bg-theme-bg/70 p-2.5 sm:grid-cols-2">
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-theme-ink">去除外框边距</p>
+                <p class="text-[10px] text-theme-ink-muted">隐藏默认边框留白，贴合原生网格</p>
+              </div>
+              <ElasticSwitch
+                :model-value="Boolean(widgetDraft.frameless)"
+                size="sm"
+                aria-label="去除外框边距"
+                @update:model-value="widgetDraft.frameless = $event"
+              />
+            </div>
+
+            <div class="flex items-center justify-between gap-2">
+              <div class="min-w-0">
+                <p class="text-xs font-medium text-theme-ink">容器自适应缩放</p>
+                <p class="text-[10px] text-theme-ink-muted">固定像素代码自动缩放防裁剪</p>
+              </div>
+              <ElasticSwitch
+                :model-value="widgetDraft.autoScale !== false"
+                size="sm"
+                aria-label="容器自适应缩放"
+                @update:model-value="widgetDraft.autoScale = $event"
+              />
+            </div>
           </div>
 
           <!-- Live Preview -->
@@ -1775,6 +1865,7 @@ function handleResetSplashSettings() {
                     <Wrench v-else-if="app.id === 'toolbox'" :size="20" :stroke-width="1.9" />
                     <Terminal v-else-if="app.id === 'zcode'" :size="20" :stroke-width="1.9" />
                     <Aperture v-else-if="app.id === 'moments'" :size="20" :stroke-width="1.9" />
+                    <GraduationCap v-else-if="app.id === 'xubuxue'" :size="20" :stroke-width="1.9" />
                     <Settings v-else :size="20" :stroke-width="1.9" />
                   </template>
                 </div>

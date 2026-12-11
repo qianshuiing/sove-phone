@@ -9,6 +9,7 @@ import {
   Copy,
   Download,
   Edit3,
+  FastForward,
   Image as ImageIcon,
   ImagePlus,
   Languages,
@@ -32,12 +33,14 @@ import {
   Wallet,
   X,
 } from 'lucide-vue-next';
+import ElasticSwitch from '../components/ElasticSwitch.vue';
 import { useAppStore } from '../composables/useAppStore';
 import type { CharacterProfile, ChatMessage, IslandChildProfile } from '../types/models';
 import {
   buildChatCompletionMessages,
   requestAiChatReply,
   requestMessageTranslation,
+  splitBurstVariants,
 } from '../utils/chatPromptEngine';
 import {
   getChildCareReaction,
@@ -57,8 +60,9 @@ import {
 import {
   isSafeMediaUrl,
   resolveChatVisual,
-  scopeCssStrictly,
+  scopeChatCss,
 } from '../utils/themeCssEngine';
+import { getEffectiveNow } from '../utils/timeEngine';
 
 const emit = defineEmits<{
   (e: 'back'): void;
@@ -83,6 +87,7 @@ const {
   globalMask,
   globalRegexRules,
   tavernSettings,
+  updateTavernSettings,
   ensureActiveArchive,
   summarizeSingleChatForCharacter,
   summarizeGroupChatForMembers,
@@ -131,9 +136,16 @@ const stickerErrorMap = ref<Record<string, boolean>>({});
 const imageErrorMap = ref<Record<string, boolean>>({});
 const isSummarizing = ref(false);
 const isReplying = ref(false);
+const isTypingDelivering = ref(false);
+const typingSpeakerName = ref('');
+const pendingDeliveryRemaining = ref(0);
 const isGeneratingImage = ref(false);
 const summaryBanner = ref('');
 const replyError = ref('');
+
+let burstTimer: ReturnType<typeof setTimeout> | null = null;
+let deliveryEpoch = 0;
+let currentFlushDelivery: (() => void) | null = null;
 
 const messageListRef = ref<HTMLElement | null>(null);
 const showPlusTray = ref(false);
@@ -282,10 +294,27 @@ const activeRoomWallpaperUrl = computed(() => {
 
 const activeRoomScopedCss = computed(() => {
   if (!activeRoomTheme.value || !activeRoomTheme.value.css.trim()) return '';
-  return scopeCssStrictly(activeRoomTheme.value.css, '#chat-room-stage', {
-    allowSafeUrls: true,
-  });
+  return scopeChatCss(activeRoomTheme.value.css, '#chat-room-stage');
 });
+
+const isManualTriggerMode = computed(
+  () => tavernSettings.value.chatManualTriggerMode !== false
+);
+
+const pendingUserCount = computed(() => {
+  const msgs = activeMessages.value;
+  let count = 0;
+  for (let i = msgs.length - 1; i >= 0; i -= 1) {
+    if (msgs[i].senderRole === 'user') count += 1;
+    else break;
+  }
+  return count;
+});
+
+function toggleManualTriggerMode(next?: boolean) {
+  const target = typeof next === 'boolean' ? next : !isManualTriggerMode.value;
+  updateTavernSettings({ chatManualTriggerMode: target });
+}
 
 const activeBoundMaskId = computed(() => {
   if (activeCharacter.value) return getCharacterBoundMaskId(activeCharacter.value.id);
@@ -347,7 +376,26 @@ watch(
   }
 );
 
+function cancelBurstDelivery() {
+  deliveryEpoch += 1;
+  if (burstTimer) {
+    clearTimeout(burstTimer);
+    burstTimer = null;
+  }
+  isTypingDelivering.value = false;
+  typingSpeakerName.value = '';
+  pendingDeliveryRemaining.value = 0;
+  currentFlushDelivery = null;
+}
+
+function flushPendingDelivery() {
+  if (currentFlushDelivery) {
+    currentFlushDelivery();
+  }
+}
+
 onBeforeUnmount(() => {
+  cancelBurstDelivery();
   if (voiceTimer) clearTimeout(voiceTimer);
   if (activeAudioEl) {
     activeAudioEl.pause();
@@ -360,6 +408,7 @@ onBeforeUnmount(() => {
 });
 
 function openSingleChat(characterId: string) {
+  cancelBurstDelivery();
   ensureActiveArchive(characterId);
   activeGroupId.value = null;
   activeChildChatId.value = null;
@@ -369,6 +418,7 @@ function openSingleChat(characterId: string) {
 }
 
 function openChildChat(childId: string) {
+  cancelBurstDelivery();
   activeGroupId.value = null;
   activeSingleId.value = null;
   activeChildChatId.value = childId;
@@ -377,6 +427,7 @@ function openChildChat(childId: string) {
 }
 
 function openGroupChat(groupId: string) {
+  cancelBurstDelivery();
   activeSingleId.value = null;
   activeChildChatId.value = null;
   activeGroupId.value = groupId;
@@ -399,6 +450,7 @@ function resetRoomUiState() {
 }
 
 function exitConversation() {
+  cancelBurstDelivery();
   activeSingleId.value = null;
   activeGroupId.value = null;
   activeChildChatId.value = null;
@@ -444,8 +496,111 @@ function pickNextGroupSpeaker(): CharacterProfile | null {
   return members[(idx + 1) % members.length];
 }
 
+type PendingPacedPayload = {
+  senderRole: 'character';
+  senderId: string;
+  senderName: string;
+  messageType: ChatMessage['messageType'];
+  content: string;
+  voiceDuration?: number;
+  transferAmount?: number;
+  transferNote?: string;
+  transferStatus?: ChatMessage['transferStatus'];
+  stickerUrl?: string;
+  stickerName?: string;
+  imageUrl?: string;
+  imagePrompt?: string;
+  createdAt?: number;
+};
+
+function deliverPayloadsPaced(
+  payloads: PendingPacedPayload[],
+  speakerName: string,
+  appendFn: (item: PendingPacedPayload) => void
+) {
+  if (payloads.length === 0) return;
+
+  const baseNow = getEffectiveNow(timeSettings.value).getTime();
+  const lastMsgTime = activeMessages.value[activeMessages.value.length - 1]?.createdAt ?? 0;
+  let tsCursor = Math.max(baseNow, lastMsgTime + 2000);
+
+  const stamped = payloads.map((item, idx) => {
+    if (idx > 0) {
+      tsCursor += 2000 + Math.min(3000, item.content.length * 80);
+    }
+    return {
+      ...item,
+      createdAt: tsCursor,
+    };
+  });
+
+  if (stamped.length === 1) {
+    appendFn(stamped[0]);
+    scrollToBottom();
+    return;
+  }
+
+  cancelBurstDelivery();
+  const myEpoch = deliveryEpoch;
+  let index = 0;
+
+  isTypingDelivering.value = true;
+  typingSpeakerName.value = speakerName;
+  pendingDeliveryRemaining.value = stamped.length;
+
+  const finishFlush = () => {
+    if (deliveryEpoch !== myEpoch) return;
+    if (burstTimer) {
+      clearTimeout(burstTimer);
+      burstTimer = null;
+    }
+    while (index < stamped.length) {
+      appendFn(stamped[index]);
+      index += 1;
+    }
+    isTypingDelivering.value = false;
+    typingSpeakerName.value = '';
+    pendingDeliveryRemaining.value = 0;
+    currentFlushDelivery = null;
+    scrollToBottom();
+  };
+
+  currentFlushDelivery = finishFlush;
+
+  const step = () => {
+    if (deliveryEpoch !== myEpoch) return;
+    if (index >= stamped.length) {
+      isTypingDelivering.value = false;
+      typingSpeakerName.value = '';
+      pendingDeliveryRemaining.value = 0;
+      currentFlushDelivery = null;
+      return;
+    }
+    const item = stamped[index];
+    appendFn(item);
+    index += 1;
+    pendingDeliveryRemaining.value = stamped.length - index;
+    scrollToBottom();
+
+    if (index >= stamped.length) {
+      isTypingDelivering.value = false;
+      typingSpeakerName.value = '';
+      pendingDeliveryRemaining.value = 0;
+      currentFlushDelivery = null;
+      return;
+    }
+
+    const nextContentLen = stamped[index].content.length;
+    const delayMs = Math.max(500, Math.min(1200, 460 + nextContentLen * 24));
+    burstTimer = setTimeout(step, delayMs);
+  };
+
+  // Deliver the first segment promptly, then pace subsequent bubbles realistically
+  burstTimer = setTimeout(step, 520);
+}
+
 async function triggerChildReply(kid: IslandChildProfile, groupTargetId?: string) {
-  if (isReplying.value) return;
+  if (isReplying.value || isTypingDelivering.value) return;
   replyError.value = '';
   const childProfile = buildSyntheticChildProfile(kid);
   const parentChar = characters.value.find((c) => c.id === kid.parentCharacterId) ?? null;
@@ -493,32 +648,34 @@ async function triggerChildReply(kid: IslandChildProfile, groupTargetId?: string
       lastUserMsg?.content || `和${parentName}在一起`
     ).replyText;
 
-    const replies = result.ok
-      ? result.variants.map((v) => v.content).filter(Boolean)
-      : [fallbackText];
+    const rawVariants = result.ok ? splitBurstVariants(result.variants) : [];
+    const replies =
+      rawVariants.length > 0
+        ? rawVariants.map((v) => v.content).filter(Boolean)
+        : [fallbackText];
 
-    for (const content of replies) {
-      const payload = {
-        senderRole: 'character' as const,
-        senderId: kid.id,
-        senderName: kid.name,
-        messageType: 'text' as const,
-        content,
-      };
+    const payloads: PendingPacedPayload[] = replies.map((content) => ({
+      senderRole: 'character' as const,
+      senderId: kid.id,
+      senderName: kid.name,
+      messageType: 'text' as const,
+      content,
+    }));
+
+    deliverPayloadsPaced(payloads, kid.name, (payload) => {
       if (groupTargetId) {
         appendGroupRichMessage(groupTargetId, payload);
       } else {
         appendChildChatMessage(kid.id, payload);
       }
-    }
-    scrollToBottom();
+    });
   } finally {
     isReplying.value = false;
   }
 }
 
 async function triggerAiReply(specificMember?: CharacterProfile) {
-  if (isReplying.value) return;
+  if (isReplying.value || isTypingDelivering.value) return;
   if (activeChild.value && !activeGroup.value && !activeCharacter.value) {
     await triggerChildReply(activeChild.value);
     return;
@@ -530,6 +687,9 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
     replyError.value = '当前群聊暂无可用角色成员';
     return;
   }
+
+  const targetSingleId = activeCharacter.value?.id ?? null;
+  const targetGroupId = activeGroup.value?.id ?? null;
 
   const archive = ensureActiveArchive(speaker.id);
   const apiMessages = buildChatCompletionMessages({
@@ -576,7 +736,9 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
       return;
     }
 
-    for (const variant of result.variants) {
+    const burstVariants = splitBurstVariants(result.variants);
+    const payloads: PendingPacedPayload[] = [];
+    for (const variant of burstVariants) {
       let resolvedImageUrl = variant.imageUrl;
       if (variant.messageType === 'image' && variant.imagePrompt && imageApiSettings.value.enabled) {
         const imgRes = await generateImageViaApi(
@@ -587,7 +749,7 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
           resolvedImageUrl = imgRes.url;
         }
       }
-      const payload = {
+      payloads.push({
         senderRole: 'character' as const,
         senderId: speaker.id,
         senderName: speaker.name,
@@ -601,14 +763,16 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
         stickerName: variant.stickerName,
         imageUrl: resolvedImageUrl,
         imagePrompt: variant.imagePrompt,
-      };
-      if (activeCharacter.value) {
-        appendSingleRichMessage(activeCharacter.value.id, payload);
-      } else if (activeGroup.value) {
-        appendGroupRichMessage(activeGroup.value.id, payload);
-      }
+      });
     }
-    scrollToBottom();
+
+    deliverPayloadsPaced(payloads, speaker.name, (payload) => {
+      if (targetSingleId) {
+        appendSingleRichMessage(targetSingleId, payload);
+      } else if (targetGroupId) {
+        appendGroupRichMessage(targetGroupId, payload);
+      }
+    });
   } finally {
     isReplying.value = false;
   }
@@ -775,7 +939,9 @@ async function sendTextMessage() {
     });
   }
 
-  await triggerAiReply();
+  if (!isManualTriggerMode.value) {
+    await triggerAiReply();
+  }
 }
 
 async function sendVoiceMessage() {
@@ -801,7 +967,9 @@ async function sendVoiceMessage() {
     appendGroupRichMessage(activeGroup.value.id, payload);
   }
 
-  await triggerAiReply();
+  if (!isManualTriggerMode.value) {
+    await triggerAiReply();
+  }
 }
 
 async function sendTransferMessage() {
@@ -829,7 +997,9 @@ async function sendTransferMessage() {
     appendGroupRichMessage(activeGroup.value.id, payload);
   }
 
-  await triggerAiReply();
+  if (!isManualTriggerMode.value) {
+    await triggerAiReply();
+  }
 }
 
 async function sendStickerMessage(name: string, url: string) {
@@ -852,7 +1022,9 @@ async function sendStickerMessage(name: string, url: string) {
     appendGroupRichMessage(activeGroup.value.id, payload);
   }
 
-  await triggerAiReply();
+  if (!isManualTriggerMode.value) {
+    await triggerAiReply();
+  }
 }
 
 function handleStickerFileChange(event: Event) {
@@ -910,7 +1082,9 @@ async function sendGeneratedImageMessage() {
       appendGroupRichMessage(activeGroup.value.id, payload);
     }
 
-    await triggerAiReply();
+    if (!isManualTriggerMode.value) {
+      await triggerAiReply();
+    }
   } finally {
     isGeneratingImage.value = false;
   }
@@ -1027,6 +1201,7 @@ function handleDeleteMessage(msgId: string) {
 }
 
 function handleConfirmRecall(msgId: string) {
+  cancelBurstDelivery();
   const target = currentChatTarget();
   if (!target) return;
   recallChatMessageFrom(target, msgId);
@@ -1053,8 +1228,46 @@ function renderDisplayText(msg: ChatMessage, msgIdx: number): string {
   });
 }
 
+interface ChatInlineToken {
+  kind: 'plain' | 'quote' | 'italics';
+  text: string;
+}
+
+function tokenizeChatInline(raw: string): ChatInlineToken[] {
+  const hasQuoteOrItalicsColors = Boolean(
+    activeRoomVisual.value.quoteTextColor || activeRoomVisual.value.italicsTextColor
+  );
+  if (!raw || !hasQuoteOrItalicsColors) {
+    return [{ kind: 'plain', text: raw }];
+  }
+  const tokens: ChatInlineToken[] = [];
+  const pattern = /(“[^”\n]+”|「[^」\n]+」|『[^』\n]+』|"[^"\n]+"|（[^）\n]+）|\([^)\n]+\)|\*[^*\n]+\*)/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(raw)) !== null) {
+    if (match.index > lastIdx) {
+      tokens.push({ kind: 'plain', text: raw.slice(lastIdx, match.index) });
+    }
+    const piece = match[0];
+    const isQuote =
+      piece.startsWith('“') ||
+      piece.startsWith('「') ||
+      piece.startsWith('『') ||
+      piece.startsWith('"');
+    tokens.push({
+      kind: isQuote ? 'quote' : 'italics',
+      text: piece,
+    });
+    lastIdx = match.index + piece.length;
+  }
+  if (lastIdx < raw.length) {
+    tokens.push({ kind: 'plain', text: raw.slice(lastIdx) });
+  }
+  return tokens.length > 0 ? tokens : [{ kind: 'plain', text: raw }];
+}
+
 async function handleQuickReplyTap(qr: { message: string; autoSend: boolean }) {
-  if (isReplying.value) return;
+  if (isReplying.value || isTypingDelivering.value) return;
   const resolved = activeRoomSpeaker.value
     ? evaluateStMacros(
         qr.message,
@@ -1083,7 +1296,7 @@ async function handleTranslateMessage(msg: ChatMessage) {
   try {
     const res = await requestMessageTranslation({
       text: msg.content,
-      targetLang: tavernSettings.value.translationTargetLang,
+      targetLang: tavernSettings.value.translateTargetLang,
       settings: aiSettings.value,
       profile: activeChatApiProfile.value,
       characterId: activeRoomSpeaker.value?.id,
@@ -1236,7 +1449,7 @@ const sortedFilteredGroups = computed(() => {
 function formatListTimestamp(ts?: number): string {
   if (!ts) return '';
   const d = new Date(ts);
-  const now = new Date();
+  const now = getEffectiveNow(timeSettings.value);
   const pad = (n: number) => String(n).padStart(2, '0');
   if (d.toDateString() === now.toDateString()) {
     return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
@@ -1271,7 +1484,7 @@ function isGroupedWithPrev(msg: ChatMessage, idx: number): boolean {
 
 function formatChatDividerTime(ts: number): string {
   const d = new Date(ts);
-  const now = new Date();
+  const now = getEffectiveNow(timeSettings.value);
   const pad = (n: number) => String(n).padStart(2, '0');
   const hhmm = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
   if (d.toDateString() === now.toDateString()) {
@@ -1285,21 +1498,27 @@ function formatChatDividerTime(ts: number): string {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${hhmm}`;
 }
 
+function formatBubbleTime(ts: number): string {
+  const d = new Date(ts);
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+
 function getBubbleStyleClass(role: 'user' | 'character'): string {
   const mode = activeRoomVisual.value.bubbleStyle;
   if (mode === 'flat_stream') {
     return role === 'user'
-      ? 'chat-bubble-user border border-theme-border bg-theme-tint text-theme-ink'
-      : 'chat-bubble-char border border-theme-border/60 bg-theme-surface/85 text-theme-ink';
+      ? 'chat-bubble chat-bubble-user border border-theme-border bg-theme-tint text-theme-ink'
+      : 'chat-bubble chat-bubble-char border border-theme-border/60 bg-theme-surface/85 text-theme-ink';
   }
   if (mode === 'card_note') {
     return role === 'user'
-      ? 'chat-bubble-user bg-theme-accent/95 text-theme-on-accent shadow-sm'
-      : 'chat-bubble-char border border-theme-border bg-theme-surface/95 text-theme-ink shadow-sm';
+      ? 'chat-bubble chat-bubble-user bg-theme-accent/95 text-theme-on-accent shadow-sm'
+      : 'chat-bubble chat-bubble-char border border-theme-border bg-theme-surface/95 text-theme-ink shadow-sm';
   }
   return role === 'user'
-    ? 'chat-bubble-user bg-theme-accent text-theme-on-accent shadow-xs'
-    : 'chat-bubble-char border border-theme-border bg-theme-surface/95 text-theme-ink shadow-xs';
+    ? 'chat-bubble chat-bubble-user bg-theme-accent text-theme-on-accent shadow-xs'
+    : 'chat-bubble chat-bubble-char border border-theme-border bg-theme-surface/95 text-theme-ink shadow-xs';
 }
 
 function getBubbleInlineStyle(role: 'user' | 'character'): Record<string, string> {
@@ -1390,7 +1609,7 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
       <div
         v-if="activeRoomWallpaperUrl"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-0 z-0 overflow-hidden"
+        class="chat-wallpaper-layer pointer-events-none absolute inset-0 z-0 overflow-hidden"
       >
         <img
           :src="activeRoomWallpaperUrl"
@@ -1398,7 +1617,7 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           referrerPolicy="no-referrer"
           class="h-full w-full object-cover transition-all duration-300"
           :style="{
-            opacity: activeRoomVisual.wallpaperOpacity,
+            opacity: activeRoomVisual.wallpaperOpacity / 100,
             filter: activeRoomVisual.wallpaperBlur > 0 ? `blur(${activeRoomVisual.wallpaperBlur}px)` : undefined,
             transform: activeRoomVisual.wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
           }"
@@ -1419,7 +1638,7 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
         <div class="flex min-w-0 flex-1 items-center justify-center gap-2 px-1">
           <div
             v-if="activeCharacter || activeChild"
-            class="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-theme-border bg-theme-tint text-theme-ink-muted"
+            class="chat-sender-avatar flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-lg border border-theme-border bg-theme-tint text-theme-ink-muted"
           >
             <img
               v-if="activeCharacter && activeCharacter.avatar && !avatarErrorMap[activeCharacter.id]"
@@ -1442,7 +1661,17 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
             <h1 class="text-sm font-semibold text-theme-ink truncate">
               {{ activeCharacter ? activeCharacter.name : activeChild ? activeChild.name : activeGroup?.name }}
             </h1>
-            <p v-if="activeCharacter" class="text-[10px] text-theme-ink-muted truncate">
+            <p
+              v-if="isReplying || isTypingDelivering"
+              class="text-[10.5px] font-medium text-theme-accent-deep truncate"
+            >
+              {{
+                activeGroup && typingSpeakerName
+                  ? `${typingSpeakerName} 正在输入…`
+                  : '对方正在输入…'
+              }}
+            </p>
+            <p v-else-if="activeCharacter" class="text-[10px] text-theme-ink-muted truncate">
               {{ activeCharacterArchiveName }}{{ activeUserMask ? ` · ${activeUserMask.name}` : '' }}
             </p>
             <p v-else-if="activeChild" class="text-[10px] text-theme-ink-muted truncate">
@@ -1598,7 +1827,7 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
               >
                 <div
                   v-if="msg.senderRole === 'character'"
-                  class="flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-md border border-theme-border bg-theme-tint text-theme-ink-muted"
+                  class="chat-sender-avatar flex h-5 w-5 shrink-0 items-center justify-center overflow-hidden rounded-md border border-theme-border bg-theme-tint text-theme-ink-muted"
                 >
                   <img
                     v-if="(activeCharacter?.avatar || activeChild?.avatar || getMemberAvatar(msg.senderId)) && !avatarErrorMap[msg.senderId || activeCharacter?.id || activeChild?.id || '']"
@@ -1610,7 +1839,8 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
                   />
                   <User v-else :size="11" />
                 </div>
-                <span>{{ msg.senderName }}</span>
+                <span class="chat-sender-name">{{ msg.senderName }}</span>
+                <span class="text-[10px] opacity-75 tabular-nums">{{ formatBubbleTime(msg.createdAt) }}</span>
               </div>
 
             <!-- Message Bubble Body (click to toggle action menu) -->
@@ -1786,7 +2016,25 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
                 :style="getBubbleInlineStyle(msg.senderRole)"
                 @click="toggleMessageMenu(msg.id)"
               >
-                {{ renderDisplayText(msg, msgIdx) }}
+                <span
+                  v-for="(tok, tIdx) in tokenizeChatInline(renderDisplayText(msg, msgIdx))"
+                  :key="tIdx"
+                  :class="
+                    tok.kind === 'quote'
+                      ? 'chat-quote-text'
+                      : tok.kind === 'italics'
+                        ? 'chat-italics-text italic'
+                        : ''
+                  "
+                  :style="
+                    tok.kind === 'quote' && activeRoomVisual.quoteTextColor
+                      ? { color: activeRoomVisual.quoteTextColor }
+                      : tok.kind === 'italics' && activeRoomVisual.italicsTextColor
+                        ? { color: activeRoomVisual.italicsTextColor }
+                        : undefined
+                  "
+                  >{{ tok.text }}</span
+                >
               </div>
 
               <!-- Optional Translated Content -->
@@ -1930,7 +2178,7 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           </template>
 
           <!-- Typing / Waiting Bubble -->
-          <div v-if="isReplying" class="mt-3.5 flex items-center gap-2">
+          <div v-if="isReplying || isTypingDelivering" class="mt-3.5 flex items-center gap-2">
             <div
               class="flex items-center gap-1.5 px-3.5 py-3"
               :class="getBubbleStyleClass('character')"
@@ -1953,7 +2201,7 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
         <div class="grid grid-cols-3 gap-2">
           <button
             type="button"
-            :disabled="isReplying"
+            :disabled="isReplying || isTypingDelivering"
             class="flex flex-col items-center gap-1 rounded-2xl border border-theme-border bg-theme-surface py-2.5 text-[11px] font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover disabled:opacity-50"
             @click="
               activeGroup
@@ -1962,12 +2210,12 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
             "
           >
             <MessageCircle :size="17" />
-            <span class="whitespace-nowrap">触发回复</span>
+            <span class="whitespace-nowrap">{{ activeGroup ? '选成员回复' : '让TA回复' }}</span>
           </button>
 
           <button
             type="button"
-            :disabled="!lastCharacterMessage || isReplying"
+            :disabled="!lastCharacterMessage || isReplying || isTypingDelivering"
             class="flex flex-col items-center gap-1 rounded-2xl border border-theme-border bg-theme-surface py-2.5 text-[11px] font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover disabled:opacity-45"
             @click="lastCharacterMessage && regenerateMessage(lastCharacterMessage)"
           >
@@ -2013,6 +2261,38 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
         </div>
       </div>
 
+      <!-- Segmented Status / Burst Queue Strip -->
+      <div
+        v-if="isTypingDelivering || (isManualTriggerMode && pendingUserCount > 0 && !isReplying)"
+        class="relative z-10 flex shrink-0 items-center justify-between gap-2 border-t border-theme-border bg-theme-surface-soft/92 px-3.5 py-1.5 text-[11px] backdrop-blur-md"
+      >
+        <template v-if="isTypingDelivering">
+          <span class="min-w-0 flex-1 truncate font-medium text-theme-accent-deep">
+            {{ typingSpeakerName ? `${typingSpeakerName} 正在逐条发送…` : '对方正在逐条发送…' }} · 剩 {{ pendingDeliveryRemaining }} 条
+          </span>
+          <button
+            type="button"
+            class="flex min-h-[28px] shrink-0 items-center gap-1 rounded-lg border border-theme-border bg-theme-surface px-2 font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+            @click="flushPendingDelivery"
+          >
+            <FastForward :size="12" />
+            <span>跳过等待</span>
+          </button>
+        </template>
+        <template v-else>
+          <span class="min-w-0 flex-1 truncate text-theme-ink-muted">
+            已攒 <strong class="text-theme-ink tabular-nums">{{ pendingUserCount }}</strong> 条连发消息 · 点击「让TA回」一并读取
+          </span>
+          <button
+            type="button"
+            class="min-h-[28px] shrink-0 rounded-lg border border-theme-accent/60 bg-theme-tint px-2.5 font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+            @click="triggerAiReply()"
+          >
+            让TA回复
+          </button>
+        </template>
+      </div>
+
       <!-- Quick Reply Strip -->
       <div
         v-if="activeQuickReplies.length > 0 && !showPlusTray"
@@ -2022,7 +2302,7 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           v-for="qr in activeQuickReplies"
           :key="qr.id"
           type="button"
-          :disabled="isReplying"
+          :disabled="isReplying || isTypingDelivering"
           class="min-h-[30px] shrink-0 whitespace-nowrap rounded-xl border border-theme-border bg-theme-surface px-2.5 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover active:scale-95 disabled:opacity-45"
           @click="handleQuickReplyTap(qr)"
         >
@@ -2032,13 +2312,13 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
 
       <!-- Message Input Bar -->
       <form
-        class="chat-input-bar relative z-10 flex shrink-0 items-center gap-2 border-t border-theme-border bg-theme-surface-soft/88 px-3 pb-14 pt-2 backdrop-blur-md"
+        class="chat-input-bar relative z-10 flex shrink-0 items-center gap-1.5 border-t border-theme-border bg-theme-surface-soft/88 px-2.5 pb-14 pt-2 backdrop-blur-md"
         @submit.prevent="sendTextMessage"
       >
         <button
           type="button"
           aria-label="展开聊天工具栏"
-          class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-theme-border bg-theme-surface text-theme-accent-deep transition-colors hover:bg-theme-tint-hover"
+          class="flex h-11 w-10 shrink-0 items-center justify-center rounded-2xl border border-theme-border bg-theme-surface text-theme-accent-deep transition-colors hover:bg-theme-tint-hover"
           @click="showPlusTray = !showPlusTray"
         >
           <X v-if="showPlusTray" :size="18" />
@@ -2048,17 +2328,36 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
         <input
           v-model="draftMessage"
           type="text"
-          placeholder="输入消息..."
-          class="min-h-[44px] min-w-0 flex-1 rounded-2xl border border-theme-border bg-theme-bg/90 px-3.5 text-sm text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+          :placeholder="isManualTriggerMode ? '可连发多条，再点右侧让TA读...' : '输入消息...'"
+          class="min-h-[44px] min-w-0 flex-1 rounded-2xl border border-theme-border bg-theme-bg/90 px-3 text-sm text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
         />
 
         <button
           type="submit"
           aria-label="发送"
-          class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-theme-accent text-theme-on-accent transition-colors duration-150 hover:bg-theme-accent-deep active:scale-95 disabled:opacity-45"
-          :disabled="!draftMessage.trim() || isReplying"
+          class="flex h-11 w-10 shrink-0 items-center justify-center rounded-2xl bg-theme-accent text-theme-on-accent transition-colors duration-150 hover:bg-theme-accent-deep active:scale-95 disabled:opacity-45"
+          :disabled="!draftMessage.trim() || (!isManualTriggerMode && (isReplying || isTypingDelivering))"
         >
-          <Send :size="17" :stroke-width="2" />
+          <Send :size="16" :stroke-width="2" />
+        </button>
+
+        <button
+          v-if="isManualTriggerMode"
+          type="button"
+          title="让 AI 读取已发消息并回复"
+          aria-label="触发对方读取回复"
+          :disabled="isReplying || isTypingDelivering"
+          class="flex h-11 shrink-0 items-center justify-center gap-1 rounded-2xl border px-2.5 text-xs font-medium whitespace-nowrap transition-colors active:scale-95 disabled:opacity-45"
+          :class="
+            pendingUserCount > 0
+              ? 'border-theme-accent bg-theme-tint text-theme-accent-deep hover:bg-theme-tint-hover'
+              : 'border-theme-border bg-theme-surface text-theme-ink-muted hover:text-theme-ink'
+          "
+          @click="triggerAiReply()"
+        >
+          <MessageCircle :size="15" />
+          <span v-if="pendingUserCount > 0" class="tabular-nums">{{ pendingUserCount }}</span>
+          <span v-else>回</span>
         </button>
       </form>
     </template>
@@ -2955,6 +3254,24 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           >
             <X :size="18" />
           </button>
+        </div>
+
+        <!-- Manual Burst Trigger vs Auto Reply Toggle -->
+        <div class="flex items-center justify-between gap-3 rounded-2xl border border-theme-border bg-theme-surface p-3">
+          <div class="min-w-0 flex-1">
+            <p class="text-xs font-semibold text-theme-ink">
+              {{ isManualTriggerMode ? '连发手动触发（已开启）' : '发完即回（单条自动回复）' }}
+            </p>
+            <p class="mt-0.5 text-[11px] leading-relaxed text-theme-ink-muted">
+              开启后支持连续发送文字、语音、表情包或图片，点「让TA回」再让对方一并读取并一截一截回复
+            </p>
+          </div>
+          <ElasticSwitch
+            :model-value="isManualTriggerMode"
+            size="sm"
+            aria-label="切换连发手动触发或发完即回"
+            @update:model-value="toggleManualTriggerMode($event)"
+          />
         </div>
 
         <div class="space-y-2">

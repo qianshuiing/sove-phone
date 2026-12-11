@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import {
   Baby,
+  ChevronDown,
+  ChevronUp,
   FastForward,
   Gift,
   HeartHandshake,
@@ -73,6 +75,20 @@ const moveAreaTab = ref<'exterior' | 'interior'>('exterior');
 const cardTab = ref<'f2f' | 'family' | 'arrange'>('f2f');
 const f2fInput = ref('');
 const isSendingF2F = ref(false);
+const f2fStreamRef = ref<HTMLElement | null>(null);
+const showCharMetaPanel = ref(false);
+const showActionCardsPanel = ref(false);
+
+function scrollToLatestF2F() {
+  void nextTick(() => {
+    window.requestAnimationFrame(() => {
+      const el = f2fStreamRef.value;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    });
+  });
+}
 
 watch(
   () => props.activeCharacterId,
@@ -82,6 +98,29 @@ watch(
     moveAreaTab.value = st?.locationArea === 'interior' ? 'interior' : 'exterior';
     cardTab.value = 'f2f';
     guestErrorNotice.value = '';
+    showCharMetaPanel.value = false;
+    const hasTurns = (store.islandFaceToFaceByChar.value[charId]?.length ?? 0) > 0;
+    showActionCardsPanel.value = !hasTurns;
+    scrollToLatestF2F();
+  },
+  { immediate: true }
+);
+
+watch(
+  () => cardTab.value,
+  (tab) => {
+    if (tab === 'f2f') {
+      scrollToLatestF2F();
+    }
+  }
+);
+
+watch(
+  () => activeFaceToFaceTurns.value.length,
+  () => {
+    if (cardTab.value === 'f2f') {
+      scrollToLatestF2F();
+    }
   }
 );
 
@@ -611,7 +650,7 @@ function handleOpenChild(childId: string) {
   <!-- Clicked Character Face-to-Face Interaction, Family/Pregnancy, Zone/Room Teleport & Gift Modal -->
   <div
     v-if="activeGuestCharacter && activeGuestState"
-    class="absolute inset-0 z-30 flex items-center justify-center bg-black/45 p-3.5"
+    class="absolute inset-0 z-30 flex items-center justify-center bg-black/45 p-2.5"
     @pointerdown.stop
     @click.self="emit('update:activeCharacterId', null)"
   >
@@ -619,11 +658,11 @@ function handleOpenChild(childId: string) {
       role="dialog"
       aria-modal="true"
       :aria-label="`${activeGuestCharacter.name} 在小岛`"
-      class="flex max-h-[88%] w-full max-w-[356px] flex-col overflow-hidden rounded-2xl border border-[#CFC8B9] bg-[#EAE6DC] p-4 shadow-2xl"
+      class="flex h-[93%] max-h-[95%] w-full max-w-[392px] flex-col overflow-hidden rounded-2xl border border-[#CFC8B9] bg-[#EAE6DC] p-3 shadow-2xl"
     >
-      <div class="flex shrink-0 items-start justify-between gap-2">
-        <div class="flex min-w-0 items-center gap-2.5">
-          <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#FCFBF8] bg-[#EAEFF4] text-sm font-bold text-[#4B6277] shadow-sm">
+      <div class="flex shrink-0 items-center justify-between gap-2">
+        <div class="flex min-w-0 items-center gap-2">
+          <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-full border-2 border-[#FCFBF8] bg-[#EAEFF4] text-xs font-bold text-[#4B6277] shadow-sm">
             <img
               v-if="activeGuestCharacter.avatar && !avatarErrorMap[activeGuestCharacter.id]"
               :src="activeGuestCharacter.avatar"
@@ -639,27 +678,53 @@ function handleOpenChild(childId: string) {
             <h3 class="truncate text-sm font-semibold text-[#2A2E33]">
               {{ activeGuestCharacter.name }}
             </h3>
-            <p class="truncate text-[11px] text-[#5B564D]">
-              当前所在：{{ getCharacterLocationLabel(activeGuestState) }}
+            <p class="truncate text-[10.5px] text-[#5B564D]">
+              {{ getCharacterLocationLabel(activeGuestState) }}
             </p>
           </div>
         </div>
 
-        <button
-          type="button"
-          aria-label="关闭"
-          class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#5B564D] hover:bg-black/5"
-          @click="emit('update:activeCharacterId', null)"
-        >
-          <X class="h-4 w-4" />
-        </button>
+        <div class="flex shrink-0 items-center gap-1">
+          <button
+            type="button"
+            class="inline-flex min-h-[30px] items-center gap-1 rounded-lg border border-[#CFC8B9] bg-[#F4F1EA] px-2 text-[10.5px] font-medium text-[#2A2E33] hover:bg-white"
+            @click="showCharMetaPanel = !showCharMetaPanel"
+          >
+            <span>{{ showCharMetaPanel ? '收起信息' : '状态与权限' }}</span>
+            <ChevronUp v-if="showCharMetaPanel" class="h-3.5 w-3.5" />
+            <ChevronDown v-else class="h-3.5 w-3.5" />
+          </button>
+
+          <button
+            type="button"
+            aria-label="关闭"
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[#5B564D] hover:bg-black/5"
+            @click="emit('update:activeCharacterId', null)"
+          >
+            <X class="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
-      <!-- Current Status + Tab Strip -->
-      <div class="mt-2.5 shrink-0 space-y-2">
-        <div class="rounded-xl border border-[#CFC8B9] bg-[#FCFBF8] px-3 py-2 text-xs text-[#2A2E33]">
-          <span class="font-medium">{{ activeGuestState.statusText }}</span>
-          <span v-if="activeGuestState.kaomoji" class="ml-1 text-[#536D88]">{{ activeGuestState.kaomoji }}</span>
+      <!-- Collapsible Status & Permission Strip + Compact Tab Switcher -->
+      <div class="mt-2 shrink-0 space-y-1.5">
+        <div v-if="showCharMetaPanel" class="space-y-1.5">
+          <div class="rounded-xl border border-[#CFC8B9] bg-[#FCFBF8] px-3 py-2 text-xs text-[#2A2E33]">
+            <span class="font-medium">{{ activeGuestState.statusText }}</span>
+            <span v-if="activeGuestState.kaomoji" class="ml-1 text-[#536D88]">{{ activeGuestState.kaomoji }}</span>
+          </div>
+
+          <button
+            type="button"
+            class="flex min-h-[32px] w-full items-center justify-between gap-2 rounded-xl border border-[#CFC8B9] bg-[#F4F1EA] px-2.5 text-left transition-colors hover:bg-white"
+            @click="handleOpenPolicyForChar(activeGuestCharacter.id)"
+          >
+            <span class="flex items-center gap-1.5 text-[11px] font-medium text-[#2A2E33]">
+              <ShieldCheck class="h-3.5 w-3.5 text-[#4B6277]" />
+              <span>行为权限：{{ getCharPolicyBadgeText(activeGuestCharacter.id) }}</span>
+            </span>
+            <span class="text-[10px] text-[#5B564D]">调整 ›</span>
+          </button>
         </div>
 
         <div
@@ -672,7 +737,7 @@ function handleOpenChild(childId: string) {
         <div class="grid grid-cols-3 gap-1 rounded-xl border border-[#CFC8B9] bg-[#F4F1EA] p-1 text-[11px]">
           <button
             type="button"
-            class="inline-flex min-h-[32px] items-center justify-center gap-1 rounded-lg font-medium transition-colors"
+            class="inline-flex min-h-[30px] items-center justify-center gap-1 rounded-lg font-medium transition-colors"
             :class="cardTab === 'f2f' ? 'bg-[#2A2E33] text-[#FFE5BA]' : 'text-[#5B564D]'"
             @click="cardTab = 'f2f'"
           >
@@ -681,7 +746,7 @@ function handleOpenChild(childId: string) {
           </button>
           <button
             type="button"
-            class="inline-flex min-h-[32px] items-center justify-center gap-1 rounded-lg font-medium transition-colors"
+            class="inline-flex min-h-[30px] items-center justify-center gap-1 rounded-lg font-medium transition-colors"
             :class="cardTab === 'family' ? 'bg-[#2A2E33] text-[#FFE5BA]' : 'text-[#5B564D]'"
             @click="cardTab = 'family'"
           >
@@ -690,7 +755,7 @@ function handleOpenChild(childId: string) {
           </button>
           <button
             type="button"
-            class="inline-flex min-h-[32px] items-center justify-center gap-1 rounded-lg font-medium transition-colors"
+            class="inline-flex min-h-[30px] items-center justify-center gap-1 rounded-lg font-medium transition-colors"
             :class="cardTab === 'arrange' ? 'bg-[#2A2E33] text-[#FFE5BA]' : 'text-[#5B564D]'"
             @click="cardTab = 'arrange'"
           >
@@ -700,26 +765,16 @@ function handleOpenChild(childId: string) {
         </div>
       </div>
 
-      <!-- TAB 1: Face-to-Face Interaction (Action Cards + Free Text, Memory-Synced Only) -->
-      <div v-if="cardTab === 'f2f'" class="mt-2.5 flex min-h-0 flex-1 flex-col gap-2.5 overflow-hidden">
-        <!-- Permission Shortcut + Memory Boundary Notice -->
-        <button
-          type="button"
-          class="flex min-h-[34px] shrink-0 items-center justify-between gap-2 rounded-xl border border-[#CFC8B9] bg-[#F4F1EA] px-2.5 text-left transition-colors hover:bg-white"
-          @click="handleOpenPolicyForChar(activeGuestCharacter.id)"
+      <!-- TAB 1: Expanded Face-to-Face Interaction (Always Scrolls to Latest) -->
+      <div v-if="cardTab === 'f2f'" class="mt-2 flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+        <!-- Face-to-Face Message Stream -->
+        <div
+          ref="f2fStreamRef"
+          class="min-h-[160px] flex-1 space-y-2.5 overflow-y-auto rounded-xl border border-[#CFC8B9] bg-[#FCFBF8] p-3"
         >
-          <span class="flex items-center gap-1.5 text-[11px] font-medium text-[#2A2E33]">
-            <ShieldCheck class="h-3.5 w-3.5 text-[#4B6277]" />
-            <span>行为权限：{{ getCharPolicyBadgeText(activeGuestCharacter.id) }}</span>
-          </span>
-          <span class="text-[10px] text-[#5B564D]">调整 ›</span>
-        </button>
-
-        <!-- Face-to-Face Message Stream (isolated to Island card; synced to Chat/Story via Memory Bank only) -->
-        <div class="min-h-[112px] flex-1 space-y-2 overflow-y-auto rounded-xl border border-[#CFC8B9] bg-[#FCFBF8] p-2.5">
           <p
             v-if="activeFaceToFaceTurns.length === 0"
-            class="py-4 text-center text-[11px] leading-relaxed text-[#7A7469]"
+            class="py-6 text-center text-[11px] leading-relaxed text-[#7A7469]"
           >
             直接点击下方行动卡或自由输入，与{{ activeGuestCharacter.name }}在「{{ getCharacterLocationLabel(activeGuestState) }}」面对面互动。<br />
             对话留存本卡片，自动写入记忆库与线上/线下互通。
@@ -732,7 +787,7 @@ function handleOpenChild(childId: string) {
             :class="turn.sender === 'user' ? 'items-end' : 'items-start'"
           >
             <div
-              class="max-w-[88%] rounded-xl px-2.5 py-1.5 text-[11.5px] leading-relaxed"
+              class="max-w-[90%] rounded-xl px-3 py-2 text-[12px] leading-relaxed"
               :class="
                 turn.sender === 'user'
                   ? 'bg-[#2A2E33] text-[#FFE5BA]'
@@ -752,23 +807,38 @@ function handleOpenChild(childId: string) {
               >
                 {{ turn.actionLabel }}
               </span>
-              <span>{{ turn.text }}</span>
+              <span class="whitespace-pre-wrap break-words">{{ turn.text }}</span>
             </div>
           </div>
         </div>
 
-        <!-- Action Cards (Permitted Whitelist Actions including unlocked 20+ NSFW!) -->
+        <!-- Collapsible Action Cards Drawer -->
         <div class="shrink-0 space-y-1.5">
-          <div class="flex items-center justify-between text-[10.5px] text-[#5B564D]">
-            <span>行动卡（已按白名单解锁 {{ permittedActionCards.length }} 项）</span>
-            <span
-              v-if="activeFamilyState?.contraceptionStatus === 'trying' && activePolicy.adultConfirmed20Plus && activePolicy.allowNsfw"
-              class="font-medium text-[#A44A42]"
-            >
-              备孕中 · 20+ 亲密可触发受孕
+          <button
+            type="button"
+            class="flex min-h-[28px] w-full items-center justify-between gap-2 rounded-lg border border-[#CFC8B9] bg-[#F4F1EA] px-2.5 text-[10.5px] font-medium text-[#5B564D] hover:bg-white"
+            @click="
+              showActionCardsPanel = !showActionCardsPanel;
+              scrollToLatestF2F();
+            "
+          >
+            <span>行动卡（已解锁 {{ permittedActionCards.length }} 项）</span>
+            <span class="flex items-center gap-1">
+              <span
+                v-if="activeFamilyState?.contraceptionStatus === 'trying' && activePolicy.adultConfirmed20Plus && activePolicy.allowNsfw"
+                class="font-medium text-[#A44A42]"
+              >
+                备孕中
+              </span>
+              <ChevronUp v-if="showActionCardsPanel" class="h-3.5 w-3.5" />
+              <ChevronDown v-else class="h-3.5 w-3.5" />
             </span>
-          </div>
-          <div class="flex max-h-[82px] flex-wrap gap-1.5 overflow-y-auto pr-0.5">
+          </button>
+
+          <div
+            v-if="showActionCardsPanel"
+            class="flex max-h-[86px] flex-wrap gap-1.5 overflow-y-auto rounded-xl border border-[#CFC8B9] bg-[#F4F1EA]/70 p-2"
+          >
             <button
               v-for="act in permittedActionCards"
               :key="act.id"

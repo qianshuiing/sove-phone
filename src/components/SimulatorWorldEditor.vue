@@ -10,37 +10,18 @@ import {
   X,
 } from 'lucide-vue-next';
 import { createId, useAppStore } from '../composables/useAppStore';
-import type { WorldBook, WorldBookEntry } from '../types/models';
+import type {
+  CharacterCard,
+  SimulatorStatusItem,
+  SimulatorWorldData,
+  SimulatorWorldNpc,
+  StRegexScript,
+  WorldBook,
+  WorldBookEntry,
+} from '../types/models';
 import { importSillyTavernWorldBookFile } from '../utils/characterCardIO';
 
-export interface SimulatorWorldNpc {
-  id: string;
-  name: string;
-  description: string;
-}
-
-export interface SimulatorStatusItem {
-  id: string;
-  label: string;
-  value: string;
-}
-
-export interface SimulatorWorldData {
-  id: string;
-  name: string;
-  summary: string;
-  cover: string;
-  tags: string[];
-  characters: SimulatorWorldNpc[];
-  openingSetting: string;
-  statusBars: SimulatorStatusItem[];
-  systemInstruction: string;
-  worldBook: WorldBook;
-  winLossRules: string;
-  selectedApiId: string;
-  selectedPresetId: string;
-  selectedMaskId: string;
-}
+export type { SimulatorStatusItem, SimulatorWorldData, SimulatorWorldNpc };
 
 type EditorSectionId =
   | 'basic'
@@ -62,8 +43,15 @@ const emit = defineEmits<{
 
 const {
   worldBooks,
-  saveWorldBook,
 } = useAppStore();
+
+function cloneRegexScript(script: StRegexScript): StRegexScript {
+  return {
+    ...script,
+    trimStrings: Array.isArray(script.trimStrings) ? [...script.trimStrings] : [],
+    placement: Array.isArray(script.placement) ? [...script.placement] : [2],
+  };
+}
 
 function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
   return {
@@ -74,6 +62,10 @@ function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
     tags: [...source.tags],
     characters: source.characters.map((c) => ({ ...c })),
     openingSetting: source.openingSetting,
+    alternateGreetings: Array.isArray(source.alternateGreetings)
+      ? [...source.alternateGreetings]
+      : [],
+    activeGreetingIndex: typeof source.activeGreetingIndex === 'number' ? source.activeGreetingIndex : 0,
     statusBars: source.statusBars.map((s) => ({ ...s })),
     systemInstruction: source.systemInstruction,
     worldBook: {
@@ -89,10 +81,14 @@ function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
       })),
       updatedAt: source.worldBook.updatedAt,
     },
+    regexScripts: Array.isArray(source.regexScripts)
+      ? source.regexScripts.map(cloneRegexScript)
+      : [],
     winLossRules: source.winLossRules,
     selectedApiId: source.selectedApiId || '',
     selectedPresetId: source.selectedPresetId || '',
     selectedMaskId: source.selectedMaskId || '',
+    ...(source.sourceCard ? { sourceCard: JSON.parse(JSON.stringify(source.sourceCard)) } : {}),
   };
 }
 
@@ -266,12 +262,7 @@ async function handleImportWorldBookFile(event: Event) {
     }
     draft.value.worldBook.entries.push(...imported.entries);
     draft.value.worldBook.updatedAt = Date.now();
-    // Sync imported World Book into shared mini-phone pool
-    saveWorldBook({
-      ...imported,
-      name: imported.name || draft.value.worldBook.name || '酒馆导入世界书',
-    });
-    wbImportNotice.value = `已导入 ${imported.entries.length} 条酒馆世界书条目，并同步至共享世界书库`;
+    wbImportNotice.value = `已导入 ${imported.entries.length} 条酒馆世界书条目（仅保存在当前模拟器卡片内）`;
   } catch (err) {
     wbImportError.value = err instanceof Error ? err.message : '导入酒馆世界书失败';
   } finally {
@@ -279,18 +270,38 @@ async function handleImportWorldBookFile(event: Event) {
   }
 }
 
+function addAlternateGreeting() {
+  if (!Array.isArray(draft.value.alternateGreetings)) {
+    draft.value.alternateGreetings = [];
+  }
+  draft.value.alternateGreetings.push('');
+}
+
+function removeAlternateGreeting(idx: number) {
+  if (!Array.isArray(draft.value.alternateGreetings)) return;
+  draft.value.alternateGreetings.splice(idx, 1);
+  if ((draft.value.activeGreetingIndex ?? 0) > draft.value.alternateGreetings.length) {
+    draft.value.activeGreetingIndex = 0;
+  }
+}
+
+function toggleRegexScript(idx: number) {
+  const list = draft.value.regexScripts;
+  if (!list || !list[idx]) return;
+  list[idx].disabled = !list[idx].disabled;
+}
+
+function removeRegexScript(idx: number) {
+  if (!Array.isArray(draft.value.regexScripts)) return;
+  draft.value.regexScripts.splice(idx, 1);
+}
+
 function handleSave() {
   draft.value.worldBook.updatedAt = Date.now();
-  if (
-    draft.value.worldBook.name.trim() ||
-    draft.value.worldBook.entries.length > 0
-  ) {
-    saveWorldBook({
-      ...draft.value.worldBook,
-      name:
-        draft.value.worldBook.name.trim() ||
-        `${draft.value.name.trim() || '模拟器'}世界书`,
-    });
+  if (Array.isArray(draft.value.alternateGreetings)) {
+    draft.value.alternateGreetings = draft.value.alternateGreetings
+      .map((g) => g.trim())
+      .filter(Boolean);
   }
   emit('save', cloneWorld(draft.value));
 }
@@ -530,17 +541,71 @@ function handleSave() {
         </div>
       </div>
 
-      <!-- 3. 开局设定 -->
-      <div v-else-if="activeSection === 'opening'" class="space-y-2">
-        <label class="block text-xs font-medium text-theme-accent-deep">
-          开局设定
-        </label>
-        <textarea
-          v-model="draft.openingSetting"
-          rows="10"
-          placeholder="输入世界开局时的情景、地点与开场设定..."
-          class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
-        />
+      <!-- 3. 开局设定（含备选开场白） -->
+      <div v-else-if="activeSection === 'opening'" class="space-y-4">
+        <div class="space-y-2">
+          <label class="block text-xs font-medium text-theme-accent-deep">
+            默认开场白（first_mes）
+          </label>
+          <textarea
+            v-model="draft.openingSetting"
+            rows="8"
+            placeholder="输入世界开局时的情景、地点与开场设定..."
+            class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+          />
+        </div>
+
+        <div class="space-y-2.5 border-t border-theme-border pt-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-xs font-medium text-theme-accent-deep">
+                备选开场白（{{ draft.alternateGreetings?.length ?? 0 }}）
+              </p>
+              <p class="text-[11px] text-theme-ink-muted">
+                可在游玩界面随时切换不同开局分支。
+              </p>
+            </div>
+            <button
+              type="button"
+              class="flex min-h-[32px] shrink-0 items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-2.5 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="addAlternateGreeting"
+            >
+              <Plus :size="13" />
+              <span>新增开场</span>
+            </button>
+          </div>
+
+          <div
+            v-if="draft.alternateGreetings && draft.alternateGreetings.length > 0"
+            class="space-y-2.5"
+          >
+            <div
+              v-for="(_, idx) in draft.alternateGreetings"
+              :key="`alt_greet_${idx}`"
+              class="space-y-1.5 rounded-2xl border border-theme-border bg-theme-surface-soft p-3"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="text-xs font-semibold text-theme-accent-deep">
+                  备选开场 {{ idx + 1 }}
+                </span>
+                <button
+                  type="button"
+                  aria-label="删除备选开场"
+                  class="flex h-7 w-7 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover hover:text-[#A44A42]"
+                  @click="removeAlternateGreeting(idx)"
+                >
+                  <Trash2 :size="14" />
+                </button>
+              </div>
+              <textarea
+                v-model="draft.alternateGreetings[idx]"
+                rows="5"
+                placeholder="输入备选开场白内容..."
+                class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
       </div>
 
       <!-- 4. 状态栏 -->
@@ -598,23 +663,78 @@ function handleSave() {
         </div>
       </div>
 
-      <!-- 5. 系统指令 -->
-      <div v-else-if="activeSection === 'instruction'" class="space-y-2">
-        <label class="block text-xs font-medium text-theme-accent-deep">
-          系统指令
-        </label>
-        <p class="text-[11px] text-theme-ink-muted">
-          告诉 AI 怎么样扮演、整体基调以及故事如何发展。
-        </p>
-        <textarea
-          v-model="draft.systemInstruction"
-          rows="10"
-          placeholder="输入系统指令..."
-          class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
-        />
+      <!-- 5. 系统指令（含卡内独立正则脚本） -->
+      <div v-else-if="activeSection === 'instruction'" class="space-y-4">
+        <div class="space-y-2">
+          <label class="block text-xs font-medium text-theme-accent-deep">
+            系统指令
+          </label>
+          <p class="text-[11px] text-theme-ink-muted">
+            告诉 AI 怎么样扮演、整体基调以及故事如何发展。
+          </p>
+          <textarea
+            v-model="draft.systemInstruction"
+            rows="9"
+            placeholder="输入系统指令..."
+            class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+          />
+        </div>
+
+        <div
+          v-if="draft.regexScripts && draft.regexScripts.length > 0"
+          class="space-y-2 border-t border-theme-border pt-3"
+        >
+          <div>
+            <p class="text-xs font-medium text-theme-accent-deep">
+              卡内自带正则（{{ draft.regexScripts.length }} 条 · 仅当前世界生效）
+            </p>
+            <p class="text-[11px] text-theme-ink-muted">
+              与小手机正则工坊相互独立，仅对本卡片生效。
+            </p>
+          </div>
+
+          <div class="space-y-2">
+            <div
+              v-for="(rx, idx) in draft.regexScripts"
+              :key="rx.id || `rx_${idx}`"
+              class="rounded-xl border border-theme-border bg-theme-surface-soft p-2.5"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="min-w-0 truncate text-xs font-semibold text-theme-ink">
+                  {{ rx.scriptName || `正则 ${idx + 1}` }}
+                </span>
+                <div class="flex shrink-0 items-center gap-1.5">
+                  <button
+                    type="button"
+                    class="min-h-[26px] rounded-lg border border-theme-border px-2 text-[11px] font-medium"
+                    :class="
+                      !rx.disabled
+                        ? 'bg-theme-tint text-theme-accent-deep'
+                        : 'bg-theme-bg text-theme-ink-muted'
+                    "
+                    @click="toggleRegexScript(idx)"
+                  >
+                    {{ rx.disabled ? '已停用' : '已启用' }}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="删除卡内正则"
+                    class="flex h-7 w-7 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover hover:text-[#A44A42]"
+                    @click="removeRegexScript(idx)"
+                  >
+                    <Trash2 :size="13" />
+                  </button>
+                </div>
+              </div>
+              <p class="mt-1 truncate font-mono text-[10px] text-theme-ink-muted">
+                {{ rx.findRegex }}
+              </p>
+            </div>
+          </div>
+        </div>
       </div>
 
-      <!-- 6. 世界书（参考小手机世界书格式，支持导入酒馆并与小手机世界书互通） -->
+      <!-- 6. 世界书（与酒馆格式兼容，仅在当前模拟器卡片内独立使用） -->
       <div v-else-if="activeSection === 'worldbook'" class="space-y-4">
         <input
           ref="wbFileInput"
@@ -627,7 +747,7 @@ function handleSave() {
         <!-- Import & Add Actions -->
         <div class="flex flex-wrap items-center justify-between gap-2">
           <p class="text-xs text-theme-ink-muted">
-            世界观与背景设定（与小手机世界书格式、数据互通）
+            当前卡片独立世界书（支持导入酒馆，不改动小手机公共库）
           </p>
           <div class="flex items-center gap-1.5">
             <button

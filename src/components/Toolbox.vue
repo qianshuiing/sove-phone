@@ -20,6 +20,7 @@ import {
 } from 'lucide-vue-next';
 import ToolboxIconGlyph from './ToolboxIconGlyph.vue';
 import ToolboxSandboxFrame from './ToolboxSandboxFrame.vue';
+import MusicPlayerToolView from './MusicPlayerToolView.vue';
 import { createId, useAppStore } from '../composables/useAppStore';
 import type { ToolboxApp, ToolboxIconKey } from '../types/models';
 import {
@@ -567,6 +568,7 @@ function handleClearRunningData() {
 
         <template v-else-if="viewMode === 'run' && runningTool">
           <button
+            v-if="!runningTool.nativeRunner"
             type="button"
             title="迭代修改"
             aria-label="迭代修改"
@@ -822,6 +824,7 @@ function handleClearRunningData() {
               </button>
 
               <button
+                v-if="!tool.nativeRunner"
                 type="button"
                 title="改源码 / 迭代"
                 aria-label="改源码或迭代"
@@ -1063,7 +1066,9 @@ function handleClearRunningData() {
       </div>
 
       <div class="min-h-0 flex-1 pb-12">
+        <MusicPlayerToolView v-if="runningTool.nativeRunner === 'music_player'" />
         <ToolboxSandboxFrame
+          v-else
           :tool="runningTool"
           :reset-seed="sandboxResetSeed"
         />

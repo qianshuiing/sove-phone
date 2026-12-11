@@ -7,13 +7,9 @@ import type {
   ZCodeProject,
   ZCodeToolTrace,
 } from '../types/models';
+import { executeUnifiedChatRequest } from './apiTransportEngine';
 import type { TokenUsageCallback } from './chatPromptEngine';
-import {
-  extractModelReplyText,
-  extractTokenUsage,
-  normalizeChatCompletionsUrl,
-  stripReasoningBlocks,
-} from './sillyTavernEngine';
+import { stripReasoningBlocks } from './sillyTavernEngine';
 
 export interface ZCodeSlashCommandDef {
   command: string;
@@ -560,11 +556,10 @@ export async function runZCodeAgentTurn(params: {
   const { project, userPrompt, mentionedFiles, settings, profile, onTokenUsage } = params;
 
   const rawUrl = (profile ? profile.apiUrl : settings.apiUrl).trim();
-  const apiUrl = normalizeChatCompletionsUrl(rawUrl);
   const apiKey = (profile ? profile.apiKey : settings.apiKey).trim();
   const model = (profile ? profile.model : settings.model).trim();
 
-  if (!apiUrl || !apiKey || !model) {
+  if (!rawUrl || !apiKey || !model) {
     return {
       ok: false,
       error: '请先在桌面「设置 → 聊天 API」中配置接口地址、Key 与模型名称后再向工作吧派活',
@@ -621,37 +616,34 @@ export async function runZCodeAgentTurn(params: {
   ];
 
   try {
-    const response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: payloadMessages,
-        temperature: project.agentMode === 'plan' ? 0.5 : 0.4,
-        max_tokens: Math.max(profile?.maxTokens ?? 2048, 2048),
-      }),
+    const res = await executeUnifiedChatRequest({
+      rawUrl,
+      apiKey,
+      model,
+      protocol: profile?.protocol ?? settings.protocol ?? 'auto',
+      proxyMode: profile?.useProxy ?? settings.useProxy ?? 'auto',
+      useStream: profile?.useStream ?? true,
+      autoCompatRetry: profile?.autoCompatRetry ?? true,
+      messages: payloadMessages,
+      temperature: project.agentMode === 'plan' ? 0.5 : 0.4,
+      maxTokens: Math.max(profile?.maxTokens ?? 2048, 2048),
     });
 
-    if (!response.ok) {
-      return { ok: false, error: `工作吧请求失败 (${response.status})` };
+    if (!res.ok) {
+      return { ok: false, error: res.error };
     }
 
-    const data = (await response.json()) as unknown;
-    const rawReply = extractModelReplyText(data).trim();
+    const rawReply = res.text.trim();
     if (!rawReply) {
       return { ok: false, error: '模型返回为空，请重试' };
     }
 
-    const usage = extractTokenUsage(data, payloadMessages, rawReply);
     onTokenUsage?.({
       characterId: project.id,
       characterName: `工作吧 · ${project.name}`,
       mode: 'chat',
       model,
-      ...usage,
+      ...res.usage,
     });
 
     const parsed = parseAgentWorkspaceReply(rawReply);

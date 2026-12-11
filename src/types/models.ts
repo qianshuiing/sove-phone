@@ -265,11 +265,17 @@ export interface MemoryArchive {
   updatedAt: number;
 }
 
+export type ChatApiProtocol = 'auto' | 'openai' | 'gemini' | 'claude';
+
+export type ApiProxyMode = 'auto' | 'proxy' | 'direct';
+
 export interface AiSummarySettings {
   apiUrl: string;
   apiKey: string;
   model: string;
   availableModels?: string[];
+  protocol?: ChatApiProtocol;
+  useProxy?: ApiProxyMode;
 }
 
 // ==========================================
@@ -286,10 +292,20 @@ export interface ChatApiProfile {
   maxTokens: number;
   topP: number;
   availableModels?: string[];
+  protocol?: ChatApiProtocol;
+  useStream?: boolean;
+  useProxy?: ApiProxyMode;
+  autoCompatRetry?: boolean;
   updatedAt: number;
 }
 
-export type ImageApiProvider = 'openai_compatible' | 'custom';
+export type ImageApiProvider =
+  | 'auto'
+  | 'openai_compatible'
+  | 'chat_proxy'
+  | 'gemini_native'
+  | 'siliconflow'
+  | 'custom';
 
 export interface ImageApiSettings {
   enabled: boolean;
@@ -298,6 +314,8 @@ export interface ImageApiSettings {
   apiKey: string;
   model: string;
   size: string;
+  useProxy?: ApiProxyMode;
+  availableModels?: string[];
 }
 
 export type VoiceApiProvider = 'openai_tts' | 'minimax';
@@ -388,6 +406,8 @@ export interface ChatThemeVisualConfig {
   userBubbleText?: string;
   charBubbleBg?: string;
   charBubbleText?: string;
+  quoteTextColor?: string;
+  italicsTextColor?: string;
 }
 
 export interface ChatThemePreset {
@@ -466,7 +486,18 @@ export interface CustomWidgetTemplate {
   imageUrl: string;
   html: string;
   css: string;
+  frameless?: boolean;
+  autoScale?: boolean;
   updatedAt: number;
+}
+
+export interface StoryRoomSettings {
+  statusBarProtocolEnabled: boolean;
+  dialogueHighlightEnabled: boolean;
+  hideInlineStatusBar: boolean;
+  customCss: string;
+  immersiveMode: boolean;
+  syncedChatThemeId?: string;
 }
 
 export type DesktopItemRef =
@@ -580,6 +611,7 @@ export interface TavernEngineSettings {
   stripThinking: boolean;
   showQuickReplyBar: boolean;
   translateTargetLang: string;
+  chatManualTriggerMode?: boolean;
 }
 
 // ==========================================
@@ -607,8 +639,25 @@ export interface ToolboxApp {
   prompt: string;
   html: string;
   isBuiltin?: boolean;
+  nativeRunner?: 'music_player';
   createdAt: number;
   updatedAt: number;
+}
+
+export type MusicPlayMode = 'sequence' | 'shuffle' | 'repeat_one';
+
+export type MusicTrackSource = 'local' | 'url';
+
+export interface MusicTrackItem {
+  id: string;
+  title: string;
+  artist?: string;
+  sourceType: MusicTrackSource;
+  audioUrl?: string;
+  mimeType?: string;
+  fileSizeBytes?: number;
+  durationSec?: number;
+  addedAt: number;
 }
 
 // ==========================================
@@ -900,4 +949,96 @@ export interface MomentsActivityMeta {
   lastAutoRoundEffectiveAt: number;
 }
 
+// ==========================================
+// 模拟器世界卡数据类型
+// ==========================================
+
+export interface SimulatorWorldNpc {
+  id: string;
+  name: string;
+  description: string;
+}
+
+export interface SimulatorStatusItem {
+  id: string;
+  label: string;
+  value: string;
+}
+
+export interface SimulatorWorldData {
+  id: string;
+  name: string;
+  summary: string;
+  cover: string;
+  tags: string[];
+  characters: SimulatorWorldNpc[];
+  openingSetting: string;
+  alternateGreetings?: string[];
+  activeGreetingIndex?: number;
+  statusBars: SimulatorStatusItem[];
+  systemInstruction: string;
+  worldBook: WorldBook;
+  regexScripts?: StRegexScript[];
+  winLossRules: string;
+  selectedApiId: string;
+  selectedPresetId: string;
+  selectedMaskId: string;
+  sourceCard?: CharacterCard;
+}
+
+// ==========================================
+// 学不学 APP（英日双语背单词小游戏 + 白泽精灵）
+// ==========================================
+
+export type StudyLanguage = 'en' | 'ja';
+
+export type StudyWordLevel = 1 | 2 | 3 | 4;
+
+export type StudyDeckCategory = 'builtin' | 'custom' | 'ai';
+
+export interface StudyWordEntry {
+  id: string;
+  language: StudyLanguage;
+  word: string;
+  reading?: string;
+  meaning: string;
+  example?: string;
+  exampleMeaning?: string;
+  level: StudyWordLevel;
+  deckId: string;
+}
+
+export interface StudyWordDeck {
+  id: string;
+  name: string;
+  language: StudyLanguage;
+  level: StudyWordLevel;
+  category: StudyDeckCategory;
+  description?: string;
+  createdAt: number;
+}
+
+export type BaizeExpressionKey = 'idle' | 'happy' | 'encourage' | 'proud';
+
+export type ShopThemeStyle = 'cream' | 'candy';
+
+export interface ShopMenuItem {
+  id: string;
+  name: string;
+  categoryLabel: string;
+  minLevel: StudyWordLevel;
+  basePrice: number;
+  unlockCost: number;
+  dishKind: 'latte' | 'bun' | 'cake' | 'ramen' | 'bento' | 'parfait' | 'steak' | 'tea';
+}
+
+export interface ShopGameState {
+  coins: number;
+  day: number;
+  shopTier: 1 | 2 | 3;
+  themeStyle: ShopThemeStyle;
+  unlockedMenuIds: string[];
+  reputation: number;
+  totalServed: number;
+}
 

@@ -126,7 +126,6 @@ const BANNED_TAGS = new Set([
   'base',
   'noscript',
   'template',
-  'svg',
   'math',
   'canvas',
   'audio',
@@ -197,6 +196,89 @@ const ALLOWED_TAGS = new Set([
   'meter',
   'time',
   'label',
+  // Safe inline SVG tags
+  'svg',
+  'g',
+  'path',
+  'circle',
+  'rect',
+  'line',
+  'polyline',
+  'polygon',
+  'ellipse',
+  'defs',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'text',
+  'tspan',
+  'symbol',
+  'use',
+]);
+
+const SVG_TAGS = new Set([
+  'svg',
+  'g',
+  'path',
+  'circle',
+  'rect',
+  'line',
+  'polyline',
+  'polygon',
+  'ellipse',
+  'defs',
+  'lineargradient',
+  'radialgradient',
+  'stop',
+  'text',
+  'tspan',
+  'symbol',
+  'use',
+]);
+
+const SVG_ALLOWED_ATTRS = new Set([
+  'viewbox',
+  'xmlns',
+  'd',
+  'fill',
+  'fill-opacity',
+  'fill-rule',
+  'clip-rule',
+  'stroke',
+  'stroke-width',
+  'stroke-linecap',
+  'stroke-linejoin',
+  'stroke-dasharray',
+  'stroke-dashoffset',
+  'stroke-opacity',
+  'cx',
+  'cy',
+  'r',
+  'rx',
+  'ry',
+  'x',
+  'y',
+  'x1',
+  'y1',
+  'x2',
+  'y2',
+  'width',
+  'height',
+  'points',
+  'transform',
+  'opacity',
+  'offset',
+  'stop-color',
+  'stop-opacity',
+  'gradientunits',
+  'gradienttransform',
+  'preserveaspectratio',
+  'text-anchor',
+  'dominant-baseline',
+  'font-size',
+  'font-weight',
+  'fx',
+  'fy',
 ]);
 
 const BLOCK_SCAN_TAGS = new Set([
@@ -224,6 +306,7 @@ const BLOCK_SCAN_TAGS = new Set([
   'h3',
   'h4',
   'p',
+  'svg',
 ]);
 
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'wbr']);
@@ -243,6 +326,17 @@ function isSafeHref(href: string): boolean {
   return /^https?:\/\//i.test(trimmed);
 }
 
+function isSafeCssUrl(urlValue: string): boolean {
+  const cleaned = urlValue.trim().replace(/^['"]|['"]$/g, '');
+  if (!cleaned) return false;
+  if (cleaned.startsWith('#')) return true;
+  if (/^https?:\/\//i.test(cleaned)) return true;
+  if (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml);base64,[a-z0-9+/=\s]+$/i.test(cleaned)) {
+    return true;
+  }
+  return false;
+}
+
 function sanitizeInlineStyle(rawStyle: string): string {
   const cleaned = rawStyle.replace(/\/\*[\s\S]*?\*\//g, '').trim();
   if (!cleaned) return '';
@@ -255,13 +349,9 @@ function sanitizeInlineStyle(rawStyle: string): string {
     let val = part.slice(colonIdx + 1).trim();
     if (!prop || !val) continue;
 
-    // Only allow safe CSS property names
-    if (!/^[a-z-]+$/.test(prop)) continue;
-    if (
-      prop === 'behavior' ||
-      prop === '-moz-binding' ||
-      prop === 'content'
-    ) {
+    // Allow standard CSS properties and CSS custom properties (--var)
+    if (!/^(?:[a-z-]+|--[a-z0-9_-]+)$/.test(prop)) continue;
+    if (prop === 'behavior' || prop === '-moz-binding') {
       continue;
     }
 
@@ -270,10 +360,16 @@ function sanitizeInlineStyle(rawStyle: string): string {
       lowerVal.includes('expression(') ||
       lowerVal.includes('javascript:') ||
       lowerVal.includes('vbscript:') ||
-      lowerVal.includes('url(') ||
       lowerVal.includes('@import')
     ) {
       continue;
+    }
+
+    if (lowerVal.includes('url(')) {
+      const urlMatches = Array.from(val.matchAll(/url\(([^)]+)\)/gi));
+      const allUrlsSafe =
+        urlMatches.length > 0 && urlMatches.every((m) => isSafeCssUrl(m[1] ?? ''));
+      if (!allUrlsSafe) continue;
     }
 
     if (prop === 'position' && lowerVal.includes('fixed')) {
@@ -283,7 +379,7 @@ function sanitizeInlineStyle(rawStyle: string): string {
       const z = Number.parseInt(val, 10);
       if (Number.isFinite(z) && z > 20) val = '20';
     }
-    val = val.replace(/\b100vw\b/gi, '100%').replace(/\b100vh\b/gi, 'auto');
+    val = val.replace(/\b100vw\b/gi, '100%').replace(/\b100vh\b/gi, '100%');
     safeDeclarations.push(`${prop}: ${val}`);
   }
 
@@ -382,6 +478,19 @@ function sanitizeDomNode(node: Node, doc: Document): Node | null {
       }
       continue;
     }
+
+    if (SVG_TAGS.has(tag)) {
+      if (SVG_ALLOWED_ATTRS.has(name)) {
+        if (!val.toLowerCase().includes('url(') || /^url\(#[^)]+\)$/i.test(val.trim())) {
+          safeEl.setAttribute(attr.name, val);
+        }
+        continue;
+      }
+      if ((name === 'href' || name === 'xlink:href') && val.trim().startsWith('#')) {
+        safeEl.setAttribute('href', val.trim());
+        continue;
+      }
+    }
   }
 
   if (tag === 'button') {
@@ -440,7 +549,7 @@ function sanitizeDeclarationsBlock(rawBlock: string): string {
     if (idx <= 0) continue;
     const prop = part.slice(0, idx).trim().toLowerCase();
     let val = part.slice(idx + 1).trim();
-    if (!prop || !val || !/^[a-z-]+$/.test(prop)) continue;
+    if (!prop || !val || !/^(?:[a-z-]+|--[a-z0-9_-]+)$/.test(prop)) continue;
     if (prop === 'behavior' || prop === '-moz-binding') continue;
 
     const lower = val.toLowerCase();
@@ -448,10 +557,16 @@ function sanitizeDeclarationsBlock(rawBlock: string): string {
       lower.includes('expression(') ||
       lower.includes('javascript:') ||
       lower.includes('vbscript:') ||
-      lower.includes('url(') ||
       lower.includes('@import')
     ) {
       continue;
+    }
+
+    if (lower.includes('url(')) {
+      const urlMatches = Array.from(val.matchAll(/url\(([^)]+)\)/gi));
+      const allUrlsSafe =
+        urlMatches.length > 0 && urlMatches.every((m) => isSafeCssUrl(m[1] ?? ''));
+      if (!allUrlsSafe) continue;
     }
 
     if (prop === 'position' && lower.includes('fixed')) {
@@ -461,7 +576,7 @@ function sanitizeDeclarationsBlock(rawBlock: string): string {
       const z = Number.parseInt(val, 10);
       if (Number.isFinite(z) && z > 20) val = '20';
     }
-    val = val.replace(/\b100vw\b/gi, '100%').replace(/\b100vh\b/gi, 'auto');
+    val = val.replace(/\b100vw\b/gi, '100%').replace(/\b100vh\b/gi, '100%');
     safeParts.push(`${prop}: ${val}`);
   }
   return safeParts.join('; ');
@@ -995,6 +1110,42 @@ ${s} blockquote {
   font-size: 13px;
   color: var(--story-muted);
 }
+
+/* 8. Mufy 风格台词高亮与旁白层次 */
+${s} .story-dialogue {
+  color: var(--story-accent);
+  font-weight: 600;
+}
+${s} .story-narration {
+  color: var(--story-muted);
+  font-style: italic;
+}
+${s} .story-scene-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 10px 0;
+  color: var(--story-muted);
+  font-size: 11px;
+}
+${s} .story-scene-divider::before,
+${s} .story-scene-divider::after {
+  content: '';
+  flex: 1;
+  height: 1px;
+  background: var(--story-border);
+}
+${s} details > summary::-webkit-details-marker {
+  display: none;
+}
+${s} details[open] > summary {
+  margin-bottom: 6px;
+}
+${s} .progress-fill-gradient {
+  height: 100%;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--story-accent), color-mix(in srgb, var(--story-accent) 65%, #ffffff));
+}
 `;
 
   if (customScopedCssList.length === 0) {
@@ -1002,3 +1153,21 @@ ${s} blockquote {
   }
   return `${baseCss}\n${customScopedCssList.join('\n')}`;
 }
+
+export function extractStylesAndSanitizeHtml(rawHtml: string): {
+  html: string;
+  extractedCssList: string[];
+} {
+  const extractedCssList: string[] = [];
+  const withoutStyles = rawHtml.replace(/<style[^>]*>([\s\S]*?)<\/style>/gi, (_, css) => {
+    if (typeof css === 'string' && css.trim()) {
+      extractedCssList.push(css.trim());
+    }
+    return '';
+  });
+  return {
+    html: sanitizeHtmlFragment(withoutStyles),
+    extractedCssList,
+  };
+}
+

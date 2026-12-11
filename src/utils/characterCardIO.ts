@@ -5,6 +5,8 @@ import type {
   CharacterBookEntry,
   CharacterCard,
   CharacterProfile,
+  SimulatorWorldData,
+  StRegexScript,
   WorldBook,
   WorldBookEntry,
   WorldBookSelectiveLogic,
@@ -462,7 +464,11 @@ export async function extractTextFromDocx(buffer: ArrayBuffer): Promise<string> 
 }
 
 function decodeBase64Utf8(base64Str: string): string {
-  const clean = base64Str.replace(/\s+/g, '');
+  let clean = base64Str.replace(/\s+/g, '').replace(/-/g, '+').replace(/_/g, '/');
+  const pad = clean.length % 4;
+  if (pad > 0) {
+    clean += '='.repeat(4 - pad);
+  }
   const binary = atob(clean);
   const bytes = new Uint8Array(binary.length);
   for (let i = 0; i < binary.length; i += 1) {
@@ -1046,10 +1052,344 @@ export interface SimulatorWorldExportSource {
   tags: string[];
   characters: Array<{ id: string; name: string; description: string }>;
   openingSetting: string;
+  alternateGreetings?: string[];
+  activeGreetingIndex?: number;
   statusBars: Array<{ id: string; label: string; value: string }>;
   systemInstruction: string;
   worldBook: WorldBook;
+  regexScripts?: StRegexScript[];
   winLossRules: string;
+  sourceCard?: CharacterCard;
+}
+
+function normalizeImportedRegexScripts(rawList: unknown): StRegexScript[] {
+  if (!Array.isArray(rawList)) return [];
+  const list: StRegexScript[] = [];
+  rawList.forEach((item, idx) => {
+    if (!item || typeof item !== 'object') return;
+    const obj = item as Record<string, unknown>;
+    if (typeof obj.findRegex !== 'string' || !obj.findRegex) return;
+    list.push({
+      id: typeof obj.id === 'string' && obj.id ? obj.id : createId(`sim_rx_${idx}`),
+      scriptName: String(obj.scriptName || obj.name || `卡内正则 ${idx + 1}`),
+      findRegex: obj.findRegex,
+      replaceString: typeof obj.replaceString === 'string' ? obj.replaceString : '',
+      trimStrings: Array.isArray(obj.trimStrings) ? obj.trimStrings.map(String) : [],
+      placement: Array.isArray(obj.placement)
+        ? obj.placement.map(Number).filter((n) => Number.isFinite(n))
+        : [2],
+      disabled: Boolean(obj.disabled),
+      markdownOnly: Boolean(obj.markdownOnly),
+      promptOnly: Boolean(obj.promptOnly),
+      runOnEdit: Boolean(obj.runOnEdit),
+      substituteRegex: typeof obj.substituteRegex === 'number' ? obj.substituteRegex : 0,
+      minDepth: typeof obj.minDepth === 'number' ? obj.minDepth : null,
+      maxDepth: typeof obj.maxDepth === 'number' ? obj.maxDepth : null,
+    });
+  });
+  return list;
+}
+
+function summarizeCardDescription(text: string): string {
+  const clean = text.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  if (!clean) return '';
+  return clean.length > 140 ? `${clean.slice(0, 140)}…` : clean;
+}
+
+export function rawCardToSimulatorWorld(
+  raw: unknown,
+  options?: { coverUrl?: string; fallbackName?: string }
+): SimulatorWorldData {
+  const now = Date.now();
+  const obj = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, any>;
+  const isWrapped =
+    (obj.spec === 'chara_card_v2' || obj.spec === 'chara_card_v3') &&
+    typeof obj.data === 'object' &&
+    obj.data !== null;
+  const rawData = (isWrapped ? obj.data : obj) as Record<string, any>;
+  const ext = (
+    typeof rawData.extensions === 'object' && rawData.extensions !== null
+      ? rawData.extensions
+      : {}
+  ) as Record<string, any>;
+
+  const fallbackName = options?.fallbackName?.trim() || '未命名酒馆卡';
+
+  // Build normalized CharacterCard snapshot (V1/V2/V3 compatible)
+  const { profile, importedBook } = fromCharacterCard(raw);
+  const cardData = profile.card.data;
+  const resolvedCover =
+    options?.coverUrl?.trim() ||
+    (profile.avatar && !profile.avatar.startsWith('embedded://') ? profile.avatar : '');
+
+  // Extract alternate_greetings (+ group_greetings fallback if empty)
+  const rawAltGreetings: string[] = [];
+  if (Array.isArray(rawData.alternate_greetings)) {
+    for (const g of rawData.alternate_greetings) {
+      const s = typeof g === 'string' ? g.trim() : '';
+      if (s) rawAltGreetings.push(s);
+    }
+  }
+  if (Array.isArray(rawData.group_greetings)) {
+    for (const gg of rawData.group_greetings) {
+      const s =
+        typeof gg === 'string'
+          ? gg.trim()
+          : gg && typeof gg === 'object' && typeof gg.greeting === 'string'
+            ? gg.greeting.trim()
+            : '';
+      if (s && !rawAltGreetings.includes(s)) rawAltGreetings.push(s);
+    }
+  }
+
+  // Extract card-scoped regex scripts (extensions.regex_scripts)
+  const regexScripts = normalizeImportedRegexScripts(ext.regex_scripts);
+
+  // Case 1: Native Simulator World Card export (extensions.simulator_world)
+  const simWorld = ext.simulator_world as Record<string, any> | undefined;
+  if (simWorld && typeof simWorld === 'object') {
+    const rawWb = simWorld.worldBook && typeof simWorld.worldBook === 'object' ? simWorld.worldBook : null;
+    const restoredWb: WorldBook = rawWb
+      ? {
+          id: createId('sim_wb'),
+          name: String(rawWb.name || simWorld.name || cardData.name || fallbackName),
+          description: String(rawWb.description || ''),
+          isGlobal: false,
+          tags: Array.isArray(rawWb.tags) ? rawWb.tags.map(String) : [],
+          entries: Array.isArray(rawWb.entries)
+            ? rawWb.entries.map((entry: any, idx: number) => ({
+                id: createId(`sim_wbe_${idx}`),
+                title: String(entry.title || `条目 ${idx + 1}`),
+                keys: Array.isArray(entry.keys) ? entry.keys.map(String) : [],
+                secondaryKeys: Array.isArray(entry.secondaryKeys)
+                  ? entry.secondaryKeys.map(String)
+                  : [],
+                triggerMode: entry.triggerMode === 'constant' ? 'constant' : 'selective',
+                position:
+                  entry.position === 'after_char' || entry.position === 'at_depth'
+                    ? entry.position
+                    : 'before_char',
+                depth: typeof entry.depth === 'number' ? entry.depth : 4,
+                order: typeof entry.order === 'number' ? entry.order : 100,
+                enabled: entry.enabled !== false,
+                content: String(entry.content || ''),
+                role: entry.role,
+                selectiveLogic: entry.selectiveLogic,
+                caseSensitive: Boolean(entry.caseSensitive),
+                matchWholeWords: Boolean(entry.matchWholeWords),
+                useRegex: Boolean(entry.useRegex),
+              }))
+            : [],
+          updatedAt: now,
+        }
+      : importedBook
+        ? { ...importedBook, id: createId('sim_wb'), isGlobal: false }
+        : {
+            id: createId('sim_wb'),
+            name: String(simWorld.name || cardData.name || fallbackName),
+            description: '',
+            isGlobal: false,
+            tags: [],
+            entries: [],
+            updatedAt: now,
+          };
+
+    return {
+      id: createId('world'),
+      name: String(simWorld.name || cardData.name || fallbackName).trim() || fallbackName,
+      summary: String(simWorld.summary || cardData.creator_notes || ''),
+      cover: resolvedCover,
+      tags: Array.isArray(simWorld.tags)
+        ? simWorld.tags.map(String)
+        : Array.isArray(cardData.tags)
+          ? [...cardData.tags]
+          : [],
+      characters: Array.isArray(simWorld.characters)
+        ? simWorld.characters.map((c: any, idx: number) => ({
+            id: createId(`npc_${idx}`),
+            name: String(c?.name || ''),
+            description: String(c?.description || ''),
+          }))
+        : [],
+      openingSetting: String(simWorld.openingSetting ?? cardData.first_mes ?? ''),
+      alternateGreetings: Array.isArray(simWorld.alternateGreetings)
+        ? simWorld.alternateGreetings.map(String).filter((g: string) => g.trim().length > 0)
+        : rawAltGreetings,
+      activeGreetingIndex: 0,
+      statusBars: Array.isArray(simWorld.statusBars)
+        ? simWorld.statusBars.map((s: any, idx: number) => ({
+            id: createId(`stat_${idx}`),
+            label: String(s?.label || ''),
+            value: String(s?.value || ''),
+          }))
+        : [],
+      systemInstruction: String(simWorld.systemInstruction ?? cardData.system_prompt ?? ''),
+      worldBook: restoredWb,
+      regexScripts:
+        regexScripts.length > 0
+          ? regexScripts
+          : normalizeImportedRegexScripts(simWorld.regexScripts),
+      winLossRules: String(simWorld.winLossRules ?? cardData.scenario ?? ''),
+      selectedApiId: '',
+      selectedPresetId: '',
+      selectedMaskId: '',
+      sourceCard: profile.card,
+    };
+  }
+
+  // Case 2: Standard SillyTavern V1 / V2 / V3 Character Card
+  let parsedWorldBook: WorldBook | undefined = importedBook;
+  if (!parsedWorldBook && rawData.character_book) {
+    try {
+      parsedWorldBook = parseSillyTavernWorldBookJson(
+        raw,
+        `${cardData.name || fallbackName}的世界书`
+      );
+    } catch {
+      parsedWorldBook = undefined;
+    }
+  }
+
+  const worldBook: WorldBook = parsedWorldBook
+    ? {
+        ...parsedWorldBook,
+        id: createId('sim_wb'),
+        isGlobal: false,
+        updatedAt: now,
+      }
+    : {
+        id: createId('sim_wb'),
+        name: `${cardData.name || fallbackName}的世界书`,
+        description: '',
+        isGlobal: false,
+        tags: [],
+        entries: [],
+        updatedAt: now,
+      };
+
+  const npcDescParts = [
+    cardData.description.trim(),
+    cardData.personality.trim() ? `【性格特征】\n${cardData.personality.trim()}` : '',
+    cardData.mes_example.trim() ? `【对话示例】\n${cardData.mes_example.trim()}` : '',
+  ].filter(Boolean);
+
+  const characters =
+    npcDescParts.length > 0 || cardData.name.trim()
+      ? [
+          {
+            id: createId('npc'),
+            name: cardData.name.trim() || fallbackName,
+            description: npcDescParts.join('\n\n'),
+          },
+        ]
+      : [];
+
+  const depthPromptObj =
+    ext.depth_prompt && typeof ext.depth_prompt === 'object' ? ext.depth_prompt : null;
+  const depthPromptText =
+    depthPromptObj && typeof depthPromptObj.prompt === 'string'
+      ? depthPromptObj.prompt.trim()
+      : '';
+
+  const systemParts = [
+    cardData.system_prompt.trim(),
+    cardData.scenario.trim() ? `【场景设定】\n${cardData.scenario.trim()}` : '',
+    cardData.post_history_instructions.trim()
+      ? `【后置指令】\n${cardData.post_history_instructions.trim()}`
+      : '',
+    depthPromptText ? `【深度提示】\n${depthPromptText}` : '',
+  ].filter(Boolean);
+
+  const primaryOpening =
+    cardData.first_mes.trim() ||
+    (rawAltGreetings.length > 0 ? rawAltGreetings[0] : '') ||
+    cardData.scenario.trim();
+
+  const remainingAlternates =
+    !cardData.first_mes.trim() && rawAltGreetings.length > 0
+      ? rawAltGreetings.slice(1)
+      : rawAltGreetings;
+
+  const summary =
+    cardData.creator_notes.trim() ||
+    summarizeCardDescription(cardData.description) ||
+    summarizeCardDescription(cardData.scenario);
+
+  return {
+    id: createId('world'),
+    name: cardData.name.trim() || fallbackName,
+    summary,
+    cover: resolvedCover,
+    tags: [...(cardData.tags ?? [])].filter(Boolean),
+    characters,
+    openingSetting: primaryOpening,
+    alternateGreetings: remainingAlternates,
+    activeGreetingIndex: 0,
+    statusBars: [],
+    systemInstruction: systemParts.join('\n\n'),
+    worldBook,
+    regexScripts,
+    winLossRules: '',
+    selectedApiId: '',
+    selectedPresetId: '',
+    selectedMaskId: '',
+    sourceCard: profile.card,
+  };
+}
+
+export async function importSimulatorCardFile(file: File): Promise<SimulatorWorldData> {
+  const lowerName = file.name.toLowerCase();
+  const baseName = file.name.replace(/\.[^.]+$/, '') || '导入世界';
+
+  if (lowerName.endsWith('.json')) {
+    const text = await file.text();
+    const parsed = JSON.parse(text);
+    return rawCardToSimulatorWorld(parsed, { fallbackName: baseName });
+  }
+
+  if (lowerName.endsWith('.png')) {
+    const buffer = await file.arrayBuffer();
+    const parsed = await extractCharaJsonFromPngAsync(buffer);
+    const dataUrl = await readFileAsDataUrl(file);
+    return rawCardToSimulatorWorld(parsed, {
+      coverUrl: dataUrl,
+      fallbackName: baseName,
+    });
+  }
+
+  if (lowerName.endsWith('.charx') || lowerName.endsWith('.zip')) {
+    const buffer = await file.arrayBuffer();
+    const zip = await JSZip.loadAsync(buffer);
+    const cardFile = zip.file('card.json') ?? zip.file(/\/?card\.json$/i)[0];
+    if (!cardFile) {
+      throw new Error('无效的 CHARX 文件：未找到 card.json');
+    }
+    const cardText = await cardFile.async('string');
+    const rawCard = JSON.parse(cardText) as Record<string, any>;
+    const charxRes = await importCharxBundle(buffer);
+    return rawCardToSimulatorWorld(rawCard, {
+      coverUrl:
+        charxRes.profile.avatar && !charxRes.profile.avatar.startsWith('embedded://')
+          ? charxRes.profile.avatar
+          : undefined,
+      fallbackName: baseName,
+    });
+  }
+
+  if (lowerName.endsWith('.txt')) {
+    const text = await file.text();
+    const { profile } = parseTextToCharacterProfile(text, baseName);
+    return rawCardToSimulatorWorld(profile.card, { fallbackName: baseName });
+  }
+
+  if (lowerName.endsWith('.docx')) {
+    const buffer = await file.arrayBuffer();
+    const text = await extractTextFromDocx(buffer);
+    const { profile } = parseTextToCharacterProfile(text, baseName);
+    return rawCardToSimulatorWorld(profile.card, { fallbackName: baseName });
+  }
+
+  throw new Error('仅支持导入 .png、.json、.charx、.txt 或 .docx 文件');
 }
 
 export function buildSimulatorWorldCardPayload(world: SimulatorWorldExportSource): CharacterCard {
@@ -1064,6 +1404,9 @@ export function buildSimulatorWorldCardPayload(world: SimulatorWorldExportSource
       description: c.description,
     })),
     openingSetting: world.openingSetting || '',
+    alternateGreetings: Array.isArray(world.alternateGreetings)
+      ? [...world.alternateGreetings]
+      : [],
     statusBars: world.statusBars.map((s) => ({
       id: s.id,
       label: s.label,
@@ -1083,6 +1426,9 @@ export function buildSimulatorWorldCardPayload(world: SimulatorWorldExportSource
       })),
       updatedAt: world.worldBook.updatedAt,
     },
+    regexScripts: Array.isArray(world.regexScripts)
+      ? world.regexScripts.map((r) => ({ ...r }))
+      : [],
     winLossRules: world.winLossRules || '',
   };
 
@@ -1102,12 +1448,17 @@ export function buildSimulatorWorldCardPayload(world: SimulatorWorldExportSource
   card.data.personality = npcSummary;
   card.data.scenario = cleanWorldSettings.winLossRules;
   card.data.first_mes = cleanWorldSettings.openingSetting;
+  card.data.alternate_greetings = [...cleanWorldSettings.alternateGreetings];
   card.data.system_prompt = cleanWorldSettings.systemInstruction;
   card.data.tags = [...cleanWorldSettings.tags];
   if (characterBook) {
     card.data.character_book = characterBook;
   }
   card.data.extensions = {
+    ...(world.sourceCard?.data?.extensions ?? {}),
+    ...(cleanWorldSettings.regexScripts.length > 0
+      ? { regex_scripts: cleanWorldSettings.regexScripts }
+      : {}),
     simulator_world: cleanWorldSettings,
   };
   return card;

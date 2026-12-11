@@ -20,7 +20,8 @@ import {
 } from './behaviorWhitelist';
 import type { IslandSeason, IslandTimeOfDay, IslandWeather } from './islandAtmosphere';
 import { buildFamilyPromptSection } from './islandFamilyEngine';
-import { extractModelReplyText, normalizeChatCompletionsUrl, stripReasoningBlocks } from './sillyTavernEngine';
+import { executeUnifiedChatRequest } from './apiTransportEngine';
+import { stripReasoningBlocks } from './sillyTavernEngine';
 
 export interface IslandZoneDef {
   id: IslandZoneId;
@@ -467,9 +468,9 @@ export function createNextAutonomousIslandState(
   const currentlyInterior = prev.locationArea === 'interior';
   const roll = Math.random();
 
-  if (roll < 0.35) {
+  if (currentlyInterior ? roll < 0.72 : roll < 0.13) {
     const nextRoomId =
-      currentlyInterior && Math.random() < 0.55 && prev.interiorRoomId
+      currentlyInterior && Math.random() < 0.72 && prev.interiorRoomId
         ? prev.interiorRoomId
         : pickRandom(ISLAND_INTERIOR_ROOMS).id;
     const pos = pickInteriorPanPosition(nextRoomId);
@@ -488,7 +489,7 @@ export function createNextAutonomousIslandState(
     };
   }
 
-  const shouldSwitchZone = currentlyInterior || Math.random() < 0.45;
+  const shouldSwitchZone = currentlyInterior ? true : Math.random() < 0.18;
   const zoneId = shouldSwitchZone ? pickRandom(ISLAND_ZONES).id : prev.zoneId;
   const target = pickPointInZone(zoneId, groundHeightAt);
   const act = pickActivityForZone(zoneId, weather, timeOfDay, season, behaviorPolicy);
@@ -519,11 +520,10 @@ export async function generateIslandStatusWithAi(params: {
   behaviorPolicy?: IslandBehaviorPolicy;
 }): Promise<{ ok: true; statusText: string; kaomoji: string } | { ok: false }> {
   const rawUrl = (params.profile ? params.profile.apiUrl : params.settings.apiUrl).trim();
-  const apiUrl = normalizeChatCompletionsUrl(rawUrl);
   const apiKey = (params.profile ? params.profile.apiKey : params.settings.apiKey).trim();
   const model = (params.profile ? params.profile.model : params.settings.model).trim();
 
-  if (!apiUrl || !apiKey || !model) {
+  if (!rawUrl || !apiKey || !model) {
     return { ok: false };
   }
 
@@ -546,22 +546,20 @@ export async function generateIslandStatusWithAi(params: {
     .join('\n');
 
   try {
-    const res = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [{ role: 'user', content: prompt }],
-        temperature: 0.85,
-        max_tokens: 140,
-      }),
+    const res = await executeUnifiedChatRequest({
+      rawUrl,
+      apiKey,
+      model,
+      protocol: params.profile?.protocol ?? params.settings.protocol ?? 'auto',
+      proxyMode: params.profile?.useProxy ?? params.settings.useProxy ?? 'auto',
+      useStream: false,
+      autoCompatRetry: true,
+      messages: [{ role: 'user', content: prompt }],
+      temperature: 0.85,
+      maxTokens: 140,
     });
     if (!res.ok) return { ok: false };
-    const data = (await res.json()) as unknown;
-    const raw = stripReasoningBlocks(extractModelReplyText(data)).trim();
+    const raw = stripReasoningBlocks(res.text).trim();
     const jsonMatch = raw.match(/\{[\s\S]*\}/);
     if (!jsonMatch) return { ok: false };
     const parsed = JSON.parse(jsonMatch[0]) as { status?: string; kaomoji?: string };
@@ -833,29 +831,26 @@ export async function generateFaceToFaceInteractionWithAi(params: {
     .join('\n\n');
 
   try {
-    const endpoint = normalizeChatCompletionsUrl(activeBaseUrl);
-    const resp = await fetch(endpoint, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${activeApiKey.trim()}`,
-      },
-      body: JSON.stringify({
-        model: activeModel.trim(),
-        temperature: 0.85,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
-        ],
-      }),
+    const resp = await executeUnifiedChatRequest({
+      rawUrl: activeBaseUrl,
+      apiKey: activeApiKey,
+      model: activeModel,
+      protocol: profile?.protocol ?? settings.protocol ?? 'auto',
+      proxyMode: profile?.useProxy ?? settings.useProxy ?? 'auto',
+      useStream: profile?.useStream ?? true,
+      autoCompatRetry: profile?.autoCompatRetry ?? true,
+      temperature: 0.85,
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userPrompt },
+      ],
     });
 
     if (!resp.ok) {
-      throw new Error(`HTTP ${resp.status}`);
+      throw new Error(resp.error);
     }
 
-    const json = await resp.json();
-    const rawText = stripReasoningBlocks(extractModelReplyText(json)).trim();
+    const rawText = stripReasoningBlocks(resp.text).trim();
     const matched = rawText.match(/\{[\s\S]*\}/);
     if (!matched) {
       if (rawText) {

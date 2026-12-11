@@ -1,11 +1,10 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { ref, watch } from 'vue';
 import {
   ChevronLeft,
   Download,
   FileUp,
   Gamepad2,
-  Link2,
   Play,
   Plus,
   Sparkles,
@@ -20,17 +19,63 @@ import SimulatorWorldEditor, {
 import {
   exportSimulatorWorldJson,
   exportSimulatorWorldPng,
+  importSimulatorCardFile,
 } from '../utils/characterCardIO';
+import type { StRegexScript } from '../types/models';
 
 type AddModalStep = 'menu' | 'import';
 
-const ownedCards = ref<SimulatorWorldData[]>([]);
-const branchesByWorld = ref<Record<string, SimulatorSaveBranch[]>>({});
+const SIMULATOR_WORLDS_KEY = 'mini_phone_simulator_worlds_v1';
+const SIMULATOR_BRANCHES_KEY = 'mini_phone_simulator_branches_v1';
+
+function readSimulatorStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeSimulatorStorage<T>(key: string, value: T): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Ignore storage quota overflow gracefully
+  }
+}
+
+const ownedCards = ref<SimulatorWorldData[]>(
+  readSimulatorStorage<SimulatorWorldData[]>(SIMULATOR_WORLDS_KEY, [])
+);
+const branchesByWorld = ref<Record<string, SimulatorSaveBranch[]>>(
+  readSimulatorStorage<Record<string, SimulatorSaveBranch[]>>(SIMULATOR_BRANCHES_KEY, {})
+);
+
+watch(
+  ownedCards,
+  (val) => {
+    writeSimulatorStorage(SIMULATOR_WORLDS_KEY, val);
+  },
+  { deep: true }
+);
+
+watch(
+  branchesByWorld,
+  (val) => {
+    writeSimulatorStorage(SIMULATOR_BRANCHES_KEY, val);
+  },
+  { deep: true }
+);
+
 const showAddModal = ref(false);
 const modalStep = ref<AddModalStep>('menu');
 const importFileInput = ref<HTMLInputElement | null>(null);
 const selectedImportFileName = ref('');
-const importPlatformUrl = ref('');
+const pendingImportedWorld = ref<SimulatorWorldData | null>(null);
+const isImportingFile = ref(false);
+const importError = ref('');
 const selectedWorldForMenu = ref<SimulatorWorldData | null>(null);
 const worldExportNotice = ref('');
 const worldExportError = ref('');
@@ -48,6 +93,8 @@ function createEmptyWorld(): SimulatorWorldData {
     tags: [],
     characters: [],
     openingSetting: '',
+    alternateGreetings: [],
+    activeGreetingIndex: 0,
     statusBars: [],
     systemInstruction: '',
     worldBook: {
@@ -59,6 +106,7 @@ function createEmptyWorld(): SimulatorWorldData {
       entries: [],
       updatedAt: now,
     },
+    regexScripts: [],
     winLossRules: '',
     selectedApiId: '',
     selectedPresetId: '',
@@ -72,7 +120,13 @@ function handleUpdateWorldBranches(worldId: string, nextBranches: SimulatorSaveB
 
 function handleUpdateWorldSelection(
   worldId: string,
-  payload: { selectedApiId?: string; selectedPresetId?: string; selectedMaskId?: string }
+  payload: {
+    selectedApiId?: string;
+    selectedPresetId?: string;
+    selectedMaskId?: string;
+    activeGreetingIndex?: number;
+    regexScripts?: StRegexScript[];
+  }
 ) {
   const idx = ownedCards.value.findIndex((item) => item.id === worldId);
   if (idx >= 0) {
@@ -89,13 +143,16 @@ function handleUpdateWorldSelection(
 function openAddModal() {
   modalStep.value = 'menu';
   selectedImportFileName.value = '';
-  importPlatformUrl.value = '';
+  pendingImportedWorld.value = null;
+  importError.value = '';
   showAddModal.value = true;
 }
 
 function closeAddModal() {
   showAddModal.value = false;
   modalStep.value = 'menu';
+  pendingImportedWorld.value = null;
+  importError.value = '';
 }
 
 function startCreateWorld() {
@@ -165,13 +222,35 @@ function handleSaveWorld(saved: SimulatorWorldData) {
   editingWorld.value = null;
 }
 
-function handleImportFileChange(event: Event) {
+async function handleImportFileChange(event: Event) {
   const input = event.target as HTMLInputElement;
   const file = input.files?.[0];
-  if (file) {
-    selectedImportFileName.value = file.name;
+  importError.value = '';
+  pendingImportedWorld.value = null;
+  if (!file) {
+    input.value = '';
+    return;
   }
-  input.value = '';
+  selectedImportFileName.value = file.name;
+  isImportingFile.value = true;
+  try {
+    pendingImportedWorld.value = await importSimulatorCardFile(file);
+  } catch (err) {
+    importError.value = err instanceof Error ? err.message : '解析酒馆卡或文档失败';
+  } finally {
+    isImportingFile.value = false;
+    input.value = '';
+  }
+}
+
+function confirmImportPendingWorld() {
+  if (!pendingImportedWorld.value) return;
+  const imported: SimulatorWorldData = {
+    ...pendingImportedWorld.value,
+    name: pendingImportedWorld.value.name.trim() || '未命名世界',
+  };
+  ownedCards.value.unshift(imported);
+  closeAddModal();
 }
 </script>
 
@@ -304,50 +383,78 @@ function handleImportFileChange(event: Event) {
             <div class="min-w-0">
               <p class="text-sm font-semibold text-theme-ink">导入世界</p>
               <p class="mt-1 text-[11px] leading-relaxed text-theme-ink-muted">
-                可包含多角色或模拟器酒馆卡、Word/PDF、TXT 设定文档，或粘贴 Isekai Zero、character.ai 等平台链接。角色、设定和开场会原样导入，导入后可在编辑面修改。
+                支持酒馆角色/世界卡（.png / .json / .charx）与 .txt / .docx 设定文档；卡内世界书、备选开场白与内置正则将独立保存于当前卡片。
               </p>
             </div>
           </button>
         </div>
 
-        <!-- Step 2: Import World Framework -->
+        <!-- Step 2: Import World (SillyTavern Card / Text) -->
         <div v-else class="mt-3 space-y-3">
           <div>
             <input
               ref="importFileInput"
               type="file"
-              accept=".json,.png,.doc,.docx,.pdf,.txt"
+              accept=".png,.json,.charx,.zip,.txt,.docx"
               class="hidden"
               @change="handleImportFileChange"
             />
             <button
               type="button"
-              class="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover"
+              :disabled="isImportingFile"
+              class="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover disabled:opacity-55"
               @click="importFileInput?.click()"
             >
               <FileUp :size="14" />
-              <span>选择酒馆卡 / Word / PDF / TXT 文档</span>
+              <span>{{ isImportingFile ? '正在解析...' : '选择酒馆卡 (.png/.json/.charx) 或文本' }}</span>
             </button>
             <p v-if="selectedImportFileName" class="mt-1.5 truncate text-[11px] text-theme-accent-deep">
               已选文件：{{ selectedImportFileName }}
             </p>
           </div>
 
-          <div>
-            <label class="flex items-center gap-1 text-[11px] font-medium text-theme-accent-deep">
-              <Link2 :size="12" />
-              <span>或粘贴平台链接（Isekai Zero / character.ai 等）</span>
-            </label>
-            <input
-              v-model="importPlatformUrl"
-              type="url"
-              placeholder="粘贴链接..."
-              class="mt-1.5 min-h-[38px] w-full rounded-xl border border-theme-border bg-theme-surface-soft px-3 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
-            />
+          <p
+            v-if="importError"
+            class="rounded-xl border border-[#E5C9C5] bg-[#FAF0EE] px-2.5 py-2 text-[11px] text-[#A44A42]"
+          >
+            {{ importError }}
+          </p>
+
+          <div
+            v-if="pendingImportedWorld"
+            class="space-y-2 rounded-xl border border-theme-border bg-theme-surface-soft p-2.5"
+          >
+            <div class="flex items-center gap-2.5">
+              <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-theme-border bg-theme-bg">
+                <img
+                  v-if="pendingImportedWorld.cover"
+                  :src="pendingImportedWorld.cover"
+                  :alt="pendingImportedWorld.name"
+                  class="h-full w-full object-cover"
+                />
+                <Gamepad2 v-else :size="18" class="text-theme-accent" />
+              </div>
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-xs font-semibold text-theme-ink">
+                  {{ pendingImportedWorld.name }}
+                </p>
+                <p class="mt-0.5 text-[10px] text-theme-ink-muted">
+                  开场 {{ 1 + (pendingImportedWorld.alternateGreetings?.length ?? 0) }} 个 · 世界书 {{ pendingImportedWorld.worldBook.entries.length }} 条 · 卡内正则 {{ pendingImportedWorld.regexScripts?.length ?? 0 }} 条
+                </p>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              class="flex min-h-[38px] w-full items-center justify-center rounded-xl bg-theme-accent-deep text-xs font-semibold text-theme-on-accent transition-colors hover:bg-theme-accent-deep active:scale-[0.99]"
+              @click="confirmImportPendingWorld"
+            >
+              确认导入到模拟器
+            </button>
           </div>
 
           <p class="rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 py-2 text-[11px] leading-relaxed text-theme-ink-muted">
-            角色、设定和开场会原样导入，导入后可在编辑面修改。
+            角色、世界书与卡内正则仅保存在当前模拟器卡片内独立使用，导入后可在编辑面随时修改。
           </p>
         </div>
       </div>

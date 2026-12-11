@@ -21,8 +21,19 @@ import ZCodeAppView from './views/ZCodeAppView.vue';
 import MomentsAppView from './views/MomentsAppView.vue';
 import IslandView from './views/IslandView.vue';
 import SimulatorView from './views/SimulatorView.vue';
+import XuBuXueAppView from './views/XuBuXueAppView.vue';
+import FloatingMusicBall from './components/FloatingMusicBall.vue';
 import { useAppStore } from './composables/useAppStore';
-import { isSafeMediaUrl, resolveGlobalVisual, scopeCssStrictly } from './utils/themeCssEngine';
+import {
+  BUILTIN_MUSIC_PLAYER_TOOL_ID,
+  createDefaultMusicPlayerTool,
+} from './utils/toolboxEngine';
+import {
+  isSafeMediaUrl,
+  mapSillyTavernSelectorsForGlobal,
+  resolveGlobalVisual,
+  scopeCssStrictly,
+} from './utils/themeCssEngine';
 import type { BottomTabId, HomeAppId } from './types/navigation';
 
 const store = useAppStore();
@@ -60,7 +71,9 @@ watch(
 const scopedGlobalThemeCss = computed(() => {
   const raw = activeGlobalTheme.value?.css?.trim();
   if (!raw) return '';
-  return scopeCssStrictly(raw, '#mini-phone-shell', { allowSafeUrls: true });
+  return scopeCssStrictly(mapSillyTavernSelectorsForGlobal(raw), '#mini-phone-shell', {
+    allowSafeUrls: true,
+  });
 });
 
 const activeGlobalVisual = computed(() => resolveGlobalVisual(activeGlobalTheme.value));
@@ -99,6 +112,17 @@ function handleBackToHome() {
   activeApp.value = null;
   activeToolId.value = null;
 }
+
+function handleOpenMusicPlayer() {
+  let musicTool = store.toolboxApps.value.find(
+    (t) => t.nativeRunner === 'music_player' || t.id === BUILTIN_MUSIC_PLAYER_TOOL_ID
+  );
+  if (!musicTool) {
+    musicTool = createDefaultMusicPlayerTool();
+    store.saveToolboxApp(musicTool);
+  }
+  handleOpenTool(musicTool.id);
+}
 </script>
 
 <template>
@@ -115,7 +139,7 @@ function handleBackToHome() {
       <div
         v-if="safeWallpaperStyle"
         aria-hidden="true"
-        class="pointer-events-none absolute inset-0 z-0 bg-cover bg-center transition-all duration-200"
+        class="phone-wallpaper-layer pointer-events-none absolute inset-0 z-0 bg-cover bg-center transition-all duration-200"
         :style="safeWallpaperStyle"
       />
       <div
@@ -212,6 +236,11 @@ function handleBackToHome() {
             @back="handleBackToHome"
             @open-settings="activeApp = 'settings'"
           />
+          <XuBuXueAppView
+            v-else-if="activeTab === 'home' && activeApp === 'xubuxue'"
+            key="app-xubuxue"
+            @back="handleBackToHome"
+          />
           <HomeScreenView
             v-else-if="activeTab === 'home'"
             key="tab-home"
@@ -234,6 +263,12 @@ function handleBackToHome() {
         class="pointer-events-none absolute inset-x-0 bottom-0 z-30"
         :active-tab="activeTab"
         @select="handleSelectTab"
+      />
+
+      <!-- Draggable floating music playback ball -->
+      <FloatingMusicBall
+        v-if="!showSplash"
+        @open-player="handleOpenMusicPlayer"
       />
 
       <RainGlassSplashScreen

@@ -33,6 +33,10 @@ import {
 } from '../utils/mediaApiEngine';
 import { exportPresetToJson, importPresetFromJson } from '../utils/presetIO';
 import {
+  normalizeChatCompletionsUrl,
+  normalizeImagesUrl,
+} from '../utils/sillyTavernEngine';
+import {
   formatClockHHmm,
   formatFullDateTime,
   fromDatetimeLocalInput,
@@ -99,6 +103,7 @@ const editingProfileId = ref<string>(activeChatApiId.value || chatApiProfiles.va
 const isFetchingModels = ref(false);
 const isTestingChatApi = ref(false);
 const chatApiNotice = ref<{ ok: boolean; text: string } | null>(null);
+const chatModelSearch = ref('');
 
 // Memory Summary API state
 const isFetchingMemoryModels = ref(false);
@@ -112,11 +117,37 @@ const selectedProfile = computed<ChatApiProfile>(() => {
   );
 });
 
+const filteredChatModels = computed<string[]>(() => {
+  const list = selectedProfile.value?.availableModels ?? [];
+  const q = chatModelSearch.value.trim().toLowerCase();
+  if (!q) return list;
+  return list.filter((m) => m.toLowerCase().includes(q));
+});
+
+const previewChatEndpoint = computed<string>(() => {
+  if (!selectedProfile.value?.apiUrl?.trim()) return '';
+  return normalizeChatCompletionsUrl(
+    selectedProfile.value.apiUrl,
+    selectedProfile.value.protocol ?? 'auto',
+    selectedProfile.value.model
+  );
+});
+
 // Image API test state
 const testImagePrompt = ref('清晨窗台上的白色陶瓷咖啡杯，柔和自然光');
+const isFetchingImageModels = ref(false);
 const isTestingImage = ref(false);
 const imageTestNotice = ref<{ ok: boolean; text: string } | null>(null);
 const testImagePreviewUrl = ref('');
+
+const previewImageEndpoint = computed<string>(() => {
+  if (!imageApiSettings.value.apiUrl.trim()) return '';
+  return normalizeImagesUrl(
+    imageApiSettings.value.apiUrl,
+    imageApiSettings.value.provider,
+    imageApiSettings.value.model
+  );
+});
 
 // Voice API test state
 const testVoiceText = ref('你好，这是一段语音接口测试。');
@@ -202,7 +233,11 @@ async function handleFetchMemoryModels() {
   try {
     const res = await fetchModelsFromApi(
       aiSettings.value.apiUrl,
-      aiSettings.value.apiKey
+      aiSettings.value.apiKey,
+      {
+        protocol: aiSettings.value.protocol ?? 'auto',
+        proxyMode: aiSettings.value.useProxy ?? 'auto',
+      }
     );
     if (!res.ok) {
       memoryApiNotice.value = { ok: false, text: res.error };
@@ -214,7 +249,7 @@ async function handleFetchMemoryModels() {
     }
     memoryApiNotice.value = {
       ok: true,
-      text: `已拉取 ${res.models.length} 个可用模型`,
+      text: `已拉取 ${res.models.length} 个可用模型${res.viaProxy ? '（本地转发）' : ''}`,
     };
   } finally {
     isFetchingMemoryModels.value = false;
@@ -232,6 +267,10 @@ async function handleTestMemoryApi() {
       apiUrl: aiSettings.value.apiUrl,
       apiKey: aiSettings.value.apiKey,
       model: aiSettings.value.model,
+      protocol: aiSettings.value.protocol ?? 'auto',
+      useProxy: aiSettings.value.useProxy ?? 'auto',
+      useStream: false,
+      autoCompatRetry: true,
       temperature: 0.3,
       maxTokens: 256,
       topP: 1,
@@ -252,6 +291,8 @@ function handleSyncChatApiToMemory() {
   aiSettings.value.apiUrl = src.apiUrl;
   aiSettings.value.apiKey = src.apiKey;
   aiSettings.value.model = src.model;
+  aiSettings.value.protocol = src.protocol ?? 'auto';
+  aiSettings.value.useProxy = src.useProxy ?? 'auto';
   aiSettings.value.availableModels = [...(src.availableModels ?? [])];
   memoryApiNotice.value = { ok: true, text: `已同步聊天方案「${src.name}」的接口配置` };
 }
@@ -281,10 +322,15 @@ function handleAddChatApiProfile() {
     maxTokens: 1024,
     topP: 0.95,
     availableModels: [],
+    protocol: 'auto',
+    useStream: true,
+    useProxy: 'auto',
+    autoCompatRetry: true,
     updatedAt: Date.now(),
   };
   saveChatApiProfile(newProfile);
   editingProfileId.value = newProfile.id;
+  chatModelSearch.value = '';
   chatApiNotice.value = null;
 }
 
@@ -295,7 +341,11 @@ async function handleFetchModels() {
   try {
     const res = await fetchModelsFromApi(
       selectedProfile.value.apiUrl,
-      selectedProfile.value.apiKey
+      selectedProfile.value.apiKey,
+      {
+        protocol: selectedProfile.value.protocol ?? 'auto',
+        proxyMode: selectedProfile.value.useProxy ?? 'auto',
+      }
     );
     if (!res.ok) {
       chatApiNotice.value = { ok: false, text: res.error };
@@ -305,10 +355,11 @@ async function handleFetchModels() {
     if (!selectedProfile.value.model && res.models[0]) {
       selectedProfile.value.model = res.models[0];
     }
+    chatModelSearch.value = '';
     saveChatApiProfile({ ...selectedProfile.value });
     chatApiNotice.value = {
       ok: true,
-      text: `已拉取 ${res.models.length} 个可用模型`,
+      text: `已拉取 ${res.models.length} 个可用模型${res.viaProxy ? '（已通过本地转发）' : ''}`,
     };
   } finally {
     isFetchingModels.value = false;
@@ -320,7 +371,9 @@ async function handleTestChatApi() {
   isTestingChatApi.value = true;
   chatApiNotice.value = null;
   try {
-    const res = await testChatApiConnection(selectedProfile.value);
+    const res = await testChatApiConnection(selectedProfile.value, {
+      storyPreset: activeStoryPreset.value,
+    });
     chatApiNotice.value = res.ok
       ? { ok: true, text: res.message }
       : { ok: false, text: res.error };
@@ -332,19 +385,61 @@ async function handleTestChatApi() {
 // ==========================================
 // 2. 绘图 API 测试
 // ==========================================
+async function handleFetchImageModels() {
+  if (isFetchingImageModels.value) return;
+  isFetchingImageModels.value = true;
+  imageTestNotice.value = null;
+  try {
+    const proto = imageApiSettings.value.provider === 'gemini_native' ? 'gemini' : 'openai';
+    const res = await fetchModelsFromApi(
+      imageApiSettings.value.apiUrl,
+      imageApiSettings.value.apiKey,
+      {
+        protocol: proto,
+        proxyMode: imageApiSettings.value.useProxy ?? 'auto',
+      }
+    );
+    if (!res.ok) {
+      imageTestNotice.value = { ok: false, text: res.error };
+      return;
+    }
+    imageApiSettings.value.availableModels = res.models;
+    if (!imageApiSettings.value.model && res.models[0]) {
+      imageApiSettings.value.model = res.models[0];
+    }
+    imageTestNotice.value = {
+      ok: true,
+      text: `已拉取 ${res.models.length} 个模型，可在下方列表选择绘图模型`,
+    };
+  } finally {
+    isFetchingImageModels.value = false;
+  }
+}
+
 async function handleTestImageApi() {
   if (isTestingImage.value) return;
   isTestingImage.value = true;
   imageTestNotice.value = null;
   testImagePreviewUrl.value = '';
   try {
-    const res = await generateImageViaApi(imageApiSettings.value, testImagePrompt.value);
+    const res = await generateImageViaApi(
+      imageApiSettings.value,
+      testImagePrompt.value,
+      { allowDisabledForTest: true }
+    );
     if (!res.ok) {
       imageTestNotice.value = { ok: false, text: res.error };
       return;
     }
     testImagePreviewUrl.value = res.url;
-    imageTestNotice.value = { ok: true, text: '生图接口测试成功' };
+    const switchHint = imageApiSettings.value.enabled
+      ? ''
+      : '（记得开启上方「启用聊天生图联动」才会在聊天中生效）';
+    const notePart = res.note ? ` · ${res.note}` : '';
+    imageTestNotice.value = {
+      ok: true,
+      text: `生图接口测试成功${notePart}${switchHint}`,
+    };
   } finally {
     isTestingImage.value = false;
   }
@@ -712,6 +807,22 @@ function handleImportPresetFile(event: Event) {
           v-if="selectedProfile"
           class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4"
         >
+          <div
+            v-if="activeChatApiId !== selectedProfile.id"
+            class="flex items-center justify-between gap-2 rounded-2xl border border-theme-accent/40 bg-theme-tint px-3 py-2 text-[11px]"
+          >
+            <span class="min-w-0 flex-1 text-theme-accent-deep">
+              正在编辑「{{ selectedProfile.name }}」，但外部聊天与剧情当前使用的是「{{ activeChatApiProfile?.name }}」
+            </span>
+            <button
+              type="button"
+              class="shrink-0 rounded-lg bg-theme-accent px-2.5 py-1 font-medium text-theme-on-accent"
+              @click="setActiveChatApi(selectedProfile.id)"
+            >
+              立即启用
+            </button>
+          </div>
+
           <div>
             <label class="block text-xs font-medium text-theme-accent-deep">方案名称</label>
             <input
@@ -721,14 +832,46 @@ function handleImportPresetFile(event: Event) {
             />
           </div>
 
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[11px] font-medium text-theme-accent-deep">接口协议</label>
+              <select
+                v-model="selectedProfile.protocol"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-2 text-xs text-theme-ink focus:outline-none"
+              >
+                <option value="auto">智能识别（推荐）</option>
+                <option value="openai">OpenAI 兼容 / 中转站</option>
+                <option value="gemini">Google Gemini 原生</option>
+                <option value="claude">Anthropic Claude 原生</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-medium text-theme-accent-deep">连接方式（避开跨域）</label>
+              <select
+                v-model="selectedProfile.useProxy"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-2 text-xs text-theme-ink focus:outline-none"
+              >
+                <option value="auto">自动（优先本地转发）</option>
+                <option value="proxy">强制本地转发</option>
+                <option value="direct">仅浏览器直连</option>
+              </select>
+            </div>
+          </div>
+
           <div>
             <label class="block text-xs font-medium text-theme-accent-deep">API 接口地址</label>
             <input
               v-model="selectedProfile.apiUrl"
               type="url"
-              placeholder="https://api.openai.com/v1/chat/completions"
+              placeholder="https://中转域名/v1 或完整接口地址"
               class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
             />
+            <p
+              v-if="previewChatEndpoint"
+              class="mt-1 truncate text-[10.5px] text-theme-ink-muted"
+            >
+              实际请求地址：{{ previewChatEndpoint }}
+            </p>
           </div>
 
           <div>
@@ -757,19 +900,29 @@ function handleImportPresetFile(event: Event) {
             <input
               v-model="selectedProfile.model"
               type="text"
-              placeholder="例如：gpt-4o-mini / deepseek-chat"
+              placeholder="例如：gpt-4o-mini / gemini-2.5-pro / claude-sonnet-4"
               class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
             />
-            <select
-              v-if="selectedProfile.availableModels && selectedProfile.availableModels.length > 0"
-              v-model="selectedProfile.model"
-              class="mt-2 w-full rounded-xl border border-theme-border bg-theme-tint/60 px-3 py-2 text-xs text-theme-ink focus:outline-none"
-            >
-              <option value="" disabled>从已拉取模型中选择...</option>
-              <option v-for="m in selectedProfile.availableModels" :key="m" :value="m">
-                {{ m }}
-              </option>
-            </select>
+            <template v-if="selectedProfile.availableModels && selectedProfile.availableModels.length > 0">
+              <input
+                v-if="selectedProfile.availableModels.length > 8"
+                v-model="chatModelSearch"
+                type="text"
+                :placeholder="`搜索已拉取的 ${selectedProfile.availableModels.length} 个模型...`"
+                class="mt-2 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-1.5 text-[11px] text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+              />
+              <select
+                v-model="selectedProfile.model"
+                class="mt-1.5 w-full rounded-xl border border-theme-border bg-theme-tint/60 px-3 py-2 text-xs text-theme-ink focus:outline-none"
+              >
+                <option value="" disabled>
+                  从已拉取模型中选择（共 {{ filteredChatModels.length }} 个）...
+                </option>
+                <option v-for="m in filteredChatModels" :key="m" :value="m">
+                  {{ m }}
+                </option>
+              </select>
+            </template>
           </div>
 
           <div class="grid grid-cols-3 gap-2">
@@ -807,6 +960,33 @@ function handleImportPresetFile(event: Event) {
             </div>
           </div>
 
+          <div class="grid grid-cols-1 gap-2 rounded-2xl border border-theme-border bg-theme-bg/70 p-2.5 text-xs">
+            <label class="flex cursor-pointer items-center justify-between gap-2">
+              <div>
+                <p class="font-medium text-theme-ink">流式传输 (SSE)</p>
+                <p class="text-[10.5px] text-theme-ink-muted">推荐开启，避免剧情长文生成超时断连</p>
+              </div>
+              <input
+                type="checkbox"
+                :checked="selectedProfile.useStream !== false"
+                class="h-4 w-4 accent-[var(--phone-accent,#6E859B)]"
+                @change="selectedProfile.useStream = ($event.target as HTMLInputElement).checked"
+              />
+            </label>
+            <label class="flex cursor-pointer items-center justify-between gap-2 border-t border-dashed border-theme-border pt-2">
+              <div>
+                <p class="font-medium text-theme-ink">400 自动兼容降级重试</p>
+                <p class="text-[10.5px] text-theme-ink-muted">遇 400 自动剔除不兼容参数并合并多条 system</p>
+              </div>
+              <input
+                type="checkbox"
+                :checked="selectedProfile.autoCompatRetry !== false"
+                class="h-4 w-4 accent-[var(--phone-accent,#6E859B)]"
+                @change="selectedProfile.autoCompatRetry = ($event.target as HTMLInputElement).checked"
+              />
+            </label>
+          </div>
+
           <div class="flex gap-2 pt-1">
             <button
               type="button"
@@ -814,7 +994,7 @@ function handleImportPresetFile(event: Event) {
               class="min-h-[42px] flex-1 rounded-xl border border-theme-border bg-theme-tint text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover disabled:opacity-50"
               @click="handleTestChatApi"
             >
-              {{ isTestingChatApi ? '测试中...' : '测试连接' }}
+              {{ isTestingChatApi ? '测试中...' : '测试连接（含剧情参数）' }}
             </button>
             <button
               v-if="activeChatApiId !== selectedProfile.id"
@@ -828,7 +1008,7 @@ function handleImportPresetFile(event: Event) {
 
           <p
             v-if="chatApiNotice"
-            class="rounded-xl px-3 py-2 text-xs"
+            class="rounded-xl px-3 py-2 text-xs break-words"
             :class="
               chatApiNotice.ok
                 ? 'bg-theme-tint text-theme-accent-deep'
@@ -864,7 +1044,7 @@ function handleImportPresetFile(event: Event) {
         <div class="flex items-center justify-between rounded-2xl border border-theme-border bg-theme-surface px-4 py-3">
           <div>
             <p class="text-sm font-semibold text-theme-ink">启用聊天生图联动</p>
-            <p class="text-xs text-theme-ink-muted">开启后可在聊天室发送生图指令与照片气泡</p>
+            <p class="text-xs text-theme-ink-muted">未开启时仍可直接点下方「测试生图」验证配置</p>
           </div>
           <button
             type="button"
@@ -882,15 +1062,32 @@ function handleImportPresetFile(event: Event) {
         </div>
 
         <div class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4">
-          <div>
-            <label class="block text-xs font-medium text-theme-accent-deep">接口类型</label>
-            <select
-              v-model="imageApiSettings.provider"
-              class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink focus:outline-none"
-            >
-              <option value="openai_compatible">OpenAI 兼容生图 (/images/generations)</option>
-              <option value="custom">自定义兼容接口</option>
-            </select>
+          <div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div>
+              <label class="block text-xs font-medium text-theme-accent-deep">接口类型</label>
+              <select
+                v-model="imageApiSettings.provider"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink focus:outline-none"
+              >
+                <option value="auto">智能兼容（OpenAI / Nano-Banana / 中转）</option>
+                <option value="openai_compatible">OpenAI 标准生图 (/images/generations)</option>
+                <option value="chat_proxy">对话式生图 (/chat/completions · Nano-Banana)</option>
+                <option value="gemini_native">Gemini 原生生图 (:generateContent)</option>
+                <option value="siliconflow">硅基流动 / Flux / Kolors (image_size)</option>
+                <option value="custom">自定义兼容接口</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-xs font-medium text-theme-accent-deep">连接方式</label>
+              <select
+                v-model="imageApiSettings.useProxy"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink focus:outline-none"
+              >
+                <option value="auto">自动（优先本地转发）</option>
+                <option value="proxy">强制本地转发</option>
+                <option value="direct">仅浏览器直连</option>
+              </select>
+            </div>
           </div>
 
           <div>
@@ -898,9 +1095,15 @@ function handleImportPresetFile(event: Event) {
             <input
               v-model="imageApiSettings.apiUrl"
               type="url"
-              placeholder="https://api.openai.com/v1/images/generations"
+              placeholder="https://中转域名/v1 或完整生图/对话地址"
               class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:outline-none"
             />
+            <p
+              v-if="previewImageEndpoint"
+              class="mt-1 truncate text-[10.5px] text-theme-ink-muted"
+            >
+              实际生图地址：{{ previewImageEndpoint }}
+            </p>
           </div>
 
           <div>
@@ -913,27 +1116,64 @@ function handleImportPresetFile(event: Event) {
             />
           </div>
 
-          <div class="grid grid-cols-2 gap-2.5">
-            <div>
-              <label class="block text-xs font-medium text-theme-accent-deep">模型名称</label>
-              <input
-                v-model="imageApiSettings.model"
-                type="text"
-                placeholder="dall-e-3"
-                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink focus:outline-none"
-              />
-            </div>
-            <div>
-              <label class="block text-xs font-medium text-theme-accent-deep">默认尺寸</label>
-              <select
-                v-model="imageApiSettings.size"
-                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink focus:outline-none"
+          <div>
+            <div class="flex items-center justify-between gap-2">
+              <label class="text-xs font-medium text-theme-accent-deep">模型名称</label>
+              <button
+                type="button"
+                :disabled="isFetchingImageModels"
+                class="flex items-center gap-1 rounded-lg bg-theme-tint px-2.5 py-1 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover disabled:opacity-50"
+                @click="handleFetchImageModels"
               >
-                <option value="1024x1024">1024x1024</option>
-                <option value="768x1024">768x1024</option>
-                <option value="1024x768">1024x768</option>
-              </select>
+                <RefreshCw :size="12" :class="isFetchingImageModels ? 'animate-spin' : ''" />
+                <span>{{ isFetchingImageModels ? '拉取中...' : '拉取模型' }}</span>
+              </button>
             </div>
+            <input
+              v-model="imageApiSettings.model"
+              type="text"
+              placeholder="例如：nano-banana / dall-e-3 / gemini-2.5-flash-image"
+              class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink focus:outline-none"
+            />
+            <div class="mt-1.5 flex flex-wrap gap-1.5">
+              <button
+                v-for="presetModel in ['nano-banana', 'nano-banana-pro', 'gemini-2.5-flash-image', 'dall-e-3']"
+                :key="presetModel"
+                type="button"
+                class="rounded-lg border border-theme-border bg-theme-bg px-2 py-0.5 text-[10.5px] text-theme-ink-muted hover:bg-theme-tint hover:text-theme-accent-deep"
+                @click="imageApiSettings.model = presetModel"
+              >
+                {{ presetModel }}
+              </button>
+            </div>
+            <select
+              v-if="imageApiSettings.availableModels && imageApiSettings.availableModels.length > 0"
+              v-model="imageApiSettings.model"
+              class="mt-2 w-full rounded-xl border border-theme-border bg-theme-tint/60 px-3 py-2 text-xs text-theme-ink focus:outline-none"
+            >
+              <option value="" disabled>从已拉取模型中选择...</option>
+              <option v-for="m in imageApiSettings.availableModels" :key="m" :value="m">
+                {{ m }}
+              </option>
+            </select>
+          </div>
+
+          <div>
+            <label class="block text-xs font-medium text-theme-accent-deep">默认尺寸 / 比例</label>
+            <select
+              v-model="imageApiSettings.size"
+              class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-3 py-2 text-xs text-theme-ink focus:outline-none"
+            >
+              <option value="none">不传尺寸参数（最兼容 Nano-Banana / 部分中转）</option>
+              <option value="1:1">1:1（比例参数）</option>
+              <option value="3:4">3:4 竖图（比例参数）</option>
+              <option value="4:3">4:3 横图（比例参数）</option>
+              <option value="9:16">9:16 竖屏</option>
+              <option value="16:9">16:9 横屏</option>
+              <option value="1024x1024">1024x1024（标准像素）</option>
+              <option value="768x1024">768x1024（竖图像素）</option>
+              <option value="1024x768">1024x768（横图像素）</option>
+            </select>
           </div>
         </div>
 
@@ -956,7 +1196,7 @@ function handleImportPresetFile(event: Event) {
 
           <p
             v-if="imageTestNotice"
-            class="rounded-xl px-3 py-2 text-xs"
+            class="rounded-xl px-3 py-2 text-xs break-words"
             :class="imageTestNotice.ok ? 'bg-theme-tint text-theme-accent-deep' : 'bg-[#F7ECEA] text-[#8C453E]'"
           >
             {{ imageTestNotice.text }}
@@ -1590,6 +1830,32 @@ function handleImportPresetFile(event: Event) {
         </div>
 
         <div class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4">
+          <div class="grid grid-cols-2 gap-2">
+            <div>
+              <label class="block text-[11px] font-medium text-theme-accent-deep">接口协议</label>
+              <select
+                v-model="aiSettings.protocol"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-2 text-xs text-theme-ink focus:outline-none"
+              >
+                <option value="auto">智能识别</option>
+                <option value="openai">OpenAI 兼容</option>
+                <option value="gemini">Gemini 原生</option>
+                <option value="claude">Claude 原生</option>
+              </select>
+            </div>
+            <div>
+              <label class="block text-[11px] font-medium text-theme-accent-deep">连接方式</label>
+              <select
+                v-model="aiSettings.useProxy"
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 py-2 text-xs text-theme-ink focus:outline-none"
+              >
+                <option value="auto">自动（优先本地转发）</option>
+                <option value="proxy">强制本地转发</option>
+                <option value="direct">仅浏览器直连</option>
+              </select>
+            </div>
+          </div>
+
           <div>
             <label class="block text-xs font-medium text-theme-accent-deep">API 接口地址</label>
             <input

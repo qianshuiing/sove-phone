@@ -12,6 +12,7 @@ import {
   ChevronRight,
   Contact,
   Feather,
+  GraduationCap,
   MessageCircle,
   Palette,
   Plus,
@@ -58,6 +59,7 @@ const APP_LABEL_MAP: Record<HomeAppId, string> = {
   toolbox: '工具箱',
   zcode: '工作吧',
   moments: '圈子',
+  xubuxue: '学不学',
 };
 
 interface GridCellCoord {
@@ -265,6 +267,8 @@ function getAppIconClasses(appId?: HomeAppId): string {
       return 'border-theme-border bg-theme-surface text-theme-ink shadow-[0_6px_16px_rgba(46,58,70,0.10)]';
     case 'moments':
       return 'border-theme-accent-border bg-theme-accent text-theme-on-accent shadow-[0_6px_16px_rgba(46,58,70,0.14)]';
+    case 'xubuxue':
+      return 'border-[#EBC0CF] bg-[#FFF2F6] text-[#9E4A68] shadow-[0_6px_16px_rgba(142,73,96,0.12)]';
     default:
       return 'border-theme-border bg-theme-surface text-theme-accent-deep shadow-[0_6px_16px_rgba(46,58,70,0.08)]';
   }
@@ -839,6 +843,7 @@ onBeforeUnmount(() => {
                   <Wrench v-else-if="item.appId === 'toolbox'" :size="24" :stroke-width="1.9" />
                   <Terminal v-else-if="item.appId === 'zcode'" :size="24" :stroke-width="1.9" />
                   <Aperture v-else-if="item.appId === 'moments'" :size="24" :stroke-width="1.9" />
+                  <GraduationCap v-else-if="item.appId === 'xubuxue'" :size="24" :stroke-width="1.9" />
                   <Settings v-else :size="24" :stroke-width="1.9" />
                 </template>
               </span>

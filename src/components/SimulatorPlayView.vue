@@ -19,8 +19,9 @@ import {
 } from 'lucide-vue-next';
 import StoryMixedContent from './StoryMixedContent.vue';
 import { createId, useAppStore } from '../composables/useAppStore';
-import type { ChatApiProfile, ChatPreset, UserMask } from '../types/models';
+import type { ChatApiProfile, ChatPreset, StRegexScript, UserMask } from '../types/models';
 import { importPresetFromJson } from '../utils/presetIO';
+import { applyRegexScripts, evaluateStMacros, type StMacroContext } from '../utils/sillyTavernEngine';
 import type { SimulatorWorldData } from './SimulatorWorldEditor.vue';
 
 export interface SimulatorTurnItem {
@@ -50,7 +51,13 @@ const emit = defineEmits<{
   (e: 'update-branches', branches: SimulatorSaveBranch[]): void;
   (
     e: 'update-world-selection',
-    payload: { selectedApiId?: string; selectedPresetId?: string; selectedMaskId?: string }
+    payload: {
+      selectedApiId?: string;
+      selectedPresetId?: string;
+      selectedMaskId?: string;
+      activeGreetingIndex?: number;
+      regexScripts?: StRegexScript[];
+    }
   ): void;
 }>();
 
@@ -58,13 +65,35 @@ const {
   chatApiProfiles,
   presets,
   userMasks,
+  timeSettings,
   saveChatApiProfile,
   savePreset,
   saveUserMask,
 } = useAppStore();
 
+const greetingList = computed<string[]>(() => {
+  const list: string[] = [props.world.openingSetting || ''];
+  if (Array.isArray(props.world.alternateGreetings)) {
+    for (const alt of props.world.alternateGreetings) {
+      if (typeof alt === 'string' && alt.trim()) {
+        list.push(alt);
+      }
+    }
+  }
+  return list;
+});
+
+const activeGreetingIdx = computed<number>(() => {
+  const raw = props.world.activeGreetingIndex ?? 0;
+  return Math.max(0, Math.min(raw, Math.max(0, greetingList.value.length - 1)));
+});
+
+function getActiveOpeningContent(): string {
+  return (greetingList.value[activeGreetingIdx.value] ?? props.world.openingSetting ?? '').trim();
+}
+
 function createInitialTurns(): SimulatorTurnItem[] {
-  const opening = props.world.openingSetting.trim();
+  const opening = getActiveOpeningContent();
   if (!opening) return [];
   return [
     {
@@ -138,6 +167,76 @@ const selectedMaskItem = computed(
   () => userMasks.value.find((m) => m.id === props.world.selectedMaskId) ?? null
 );
 
+const simulatorMacroContext = computed<StMacroContext>(() => {
+  const mask = selectedMaskItem.value;
+  const charName =
+    props.world.characters[0]?.name?.trim() || props.world.name.trim() || '角色';
+  const maskParts: string[] = [];
+  if (mask) {
+    if (mask.gender?.trim()) maskParts.push(`性别：${mask.gender.trim()}`);
+    if (mask.age?.trim()) maskParts.push(`年龄：${mask.age.trim()}`);
+    if (mask.identity?.trim()) maskParts.push(`身份：${mask.identity.trim()}`);
+    if (mask.appearance?.trim()) maskParts.push(`外貌：${mask.appearance.trim()}`);
+    if (mask.personality?.trim()) maskParts.push(`性格：${mask.personality.trim()}`);
+    if (mask.background?.trim()) maskParts.push(`背景：${mask.background.trim()}`);
+  }
+  return {
+    charName,
+    userName: mask?.name?.trim() || '我',
+    userPersona: maskParts.join('；'),
+    description: props.world.summary || '',
+    personality: props.world.characters[0]?.description || '',
+    scenario: props.world.systemInstruction || '',
+    now: timeSettings.value ? new Date() : new Date(),
+    lastMessage: activeBranch.value?.turns[activeBranch.value.turns.length - 1]?.content || '',
+    lastUserMessage: '',
+    lastCharMessage: '',
+  };
+});
+
+function formatSimulatorTurnContent(turn: SimulatorTurnItem, depthFromEnd: number): string {
+  const ctx = simulatorMacroContext.value;
+  const afterMacros = evaluateStMacros(turn.content, ctx);
+  const scripts = props.world.regexScripts ?? [];
+  if (scripts.length === 0) return afterMacros;
+  return applyRegexScripts(afterMacros, scripts, turn.role === 'user' ? 1 : 2, {
+    ctx,
+    mode: 'display',
+    depth: depthFromEnd,
+  });
+}
+
+function selectGreetingIndex(nextIdx: number) {
+  const total = greetingList.value.length;
+  if (total === 0) return;
+  const clamped = ((nextIdx % total) + total) % total;
+  emit('update-world-selection', { activeGreetingIndex: clamped });
+  const content = (greetingList.value[clamped] ?? '').trim();
+  if (!activeBranch.value) return;
+  const first = activeBranch.value.turns[0];
+  if (first && first.role === 'opening') {
+    first.content = content;
+    syncBranches();
+  } else if (content) {
+    activeBranch.value.turns.unshift({
+      id: `turn_open_${Date.now()}`,
+      role: 'opening',
+      content,
+      createdAt: Date.now(),
+    });
+    syncBranches();
+  }
+}
+
+function toggleCardRegexScript(idx: number) {
+  const current = props.world.regexScripts ?? [];
+  if (!current[idx]) return;
+  const next = current.map((item, i) =>
+    i === idx ? { ...item, disabled: !item.disabled } : item
+  );
+  emit('update-world-selection', { regexScripts: next });
+}
+
 function syncBranches() {
   emit(
     'update-branches',
@@ -149,17 +248,18 @@ function syncBranches() {
 }
 
 watch(
-  () => props.world.openingSetting,
-  (nextOpening) => {
+  () => [props.world.openingSetting, props.world.alternateGreetings],
+  () => {
+    const nextOpening = getActiveOpeningContent();
     const first = activeBranch.value?.turns[0];
     if (first && first.role === 'opening') {
-      first.content = nextOpening.trim();
+      first.content = nextOpening;
       syncBranches();
-    } else if (!first && nextOpening.trim() && activeBranch.value) {
+    } else if (!first && nextOpening && activeBranch.value) {
       activeBranch.value.turns.unshift({
         id: `turn_open_${Date.now()}`,
         role: 'opening',
-        content: nextOpening.trim(),
+        content: nextOpening,
         createdAt: Date.now(),
       });
       syncBranches();
@@ -897,6 +997,32 @@ function handleAddSharedMask() {
           </button>
         </div>
       </div>
+
+      <!-- Card-Scoped Regex Quick Toggle Strip (Isolated to Current Card) -->
+      <div
+        v-if="world.regexScripts && world.regexScripts.length > 0"
+        class="border-t border-theme-border bg-theme-bg px-3 py-2"
+      >
+        <p class="mb-1.5 text-[10.5px] font-medium text-theme-ink-muted">
+          卡内独立正则（{{ world.regexScripts.filter((r) => !r.disabled).length }}/{{ world.regexScripts.length }} 已启用）
+        </p>
+        <div class="flex flex-wrap gap-1.5">
+          <button
+            v-for="(rx, rIdx) in world.regexScripts"
+            :key="rx.id || `play_rx_${rIdx}`"
+            type="button"
+            class="inline-flex min-h-[26px] items-center gap-1 rounded-lg border px-2 text-[11px] font-medium transition-colors"
+            :class="
+              !rx.disabled
+                ? 'border-theme-accent-deep bg-theme-tint text-theme-accent-deep'
+                : 'border-theme-border bg-theme-surface-soft text-theme-ink-muted'
+            "
+            @click="toggleCardRegexScript(rIdx)"
+          >
+            <span>{{ rx.scriptName || `正则 ${rIdx + 1}` }}</span>
+          </button>
+        </div>
+      </div>
     </div>
 
     <!-- Collapsible Status Bar Strip -->
@@ -946,7 +1072,7 @@ function handleAddSharedMask() {
       </div>
 
       <article
-        v-for="turn in activeBranch?.turns ?? []"
+        v-for="(turn, tIdx) in activeBranch?.turns ?? []"
         :key="turn.id"
         class="rounded-2xl border px-3.5 py-3 text-sm leading-relaxed"
         :class="
@@ -955,18 +1081,44 @@ function handleAddSharedMask() {
             : 'border-theme-border bg-theme-surface-soft text-theme-ink'
         "
       >
-        <p class="mb-1 text-[10px] font-medium text-theme-ink-muted">
-          {{ turn.role === 'opening' ? '开局' : turn.role === 'user' ? '我' : (world.name || '角色') }}
-        </p>
+        <div class="mb-1 flex items-center justify-between gap-2">
+          <p class="text-[10px] font-medium text-theme-ink-muted">
+            {{ turn.role === 'opening' ? '开局' : turn.role === 'user' ? '我' : (world.name || '角色') }}
+          </p>
+          <div
+            v-if="turn.role === 'opening' && greetingList.length > 1"
+            class="flex items-center gap-1"
+          >
+            <button
+              type="button"
+              aria-label="上一个开场白"
+              class="rounded-md border border-theme-border bg-theme-bg px-1.5 py-0.5 text-[10px] text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="selectGreetingIndex(activeGreetingIdx - 1)"
+            >
+              ‹
+            </button>
+            <span class="text-[10px] text-theme-ink-muted tabular-nums">
+              开场 {{ activeGreetingIdx + 1 }}/{{ greetingList.length }}
+            </span>
+            <button
+              type="button"
+              aria-label="下一个开场白"
+              class="rounded-md border border-theme-border bg-theme-bg px-1.5 py-0.5 text-[10px] text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="selectGreetingIndex(activeGreetingIdx + 1)"
+            >
+              ›
+            </button>
+          </div>
+        </div>
         <p
           v-if="turn.role === 'user'"
           class="whitespace-pre-wrap break-words text-[13px] leading-relaxed"
         >
-          {{ turn.content }}
+          {{ formatSimulatorTurnContent(turn, (activeBranch?.turns.length ?? 1) - 1 - tIdx) }}
         </p>
         <StoryMixedContent
           v-else
-          :raw-content="turn.content"
+          :raw-content="formatSimulatorTurnContent(turn, (activeBranch?.turns.length ?? 1) - 1 - tIdx)"
           :scope-id="`sim-turn-${turn.id}`"
           theme-id="cream_journal"
           @select-option="handleSelectStoryOption"

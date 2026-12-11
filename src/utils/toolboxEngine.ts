@@ -7,11 +7,8 @@ import type {
   ToolboxApp,
   ToolboxIconKey,
 } from '../types/models';
-import {
-  extractModelReplyText,
-  normalizeChatCompletionsUrl,
-  stripReasoningBlocks,
-} from './sillyTavernEngine';
+import { executeUnifiedChatRequest } from './apiTransportEngine';
+import { stripReasoningBlocks } from './sillyTavernEngine';
 import { formatFullDateTime, getEffectiveNow } from './timeEngine';
 
 export interface ToolboxSandboxContextSnapshot {
@@ -64,9 +61,36 @@ export const TOOLBOX_PROMPT_SUGGESTIONS: Array<{
   },
 ];
 
+export const BUILTIN_MUSIC_PLAYER_TOOL_ID = 'tool_builtin_music_player';
+
+export const BUILTIN_MUSIC_PLAYER_TEMPLATE: Omit<
+  ToolboxApp,
+  'id' | 'createdAt' | 'updatedAt'
+> = {
+  name: '音乐播放器',
+  description: '导入本地音频或直链歌单，切去聊天/剧情/小岛时可后台继续播放',
+  iconName: 'music',
+  accentColor: '#5F778D',
+  prompt: '默认内置音乐播放器：支持本地音频离线导入、直链添加、歌单循环/随机播放与后台悬浮球控制。',
+  isBuiltin: true,
+  nativeRunner: 'music_player',
+  html: '',
+};
+
+export function createDefaultMusicPlayerTool(): ToolboxApp {
+  const now = Date.now();
+  return {
+    ...BUILTIN_MUSIC_PLAYER_TEMPLATE,
+    id: BUILTIN_MUSIC_PLAYER_TOOL_ID,
+    createdAt: now,
+    updatedAt: now,
+  };
+}
+
 export const BUILTIN_TOOLBOX_TEMPLATES: Array<
   Omit<ToolboxApp, 'id' | 'createdAt' | 'updatedAt'>
 > = [
+  BUILTIN_MUSIC_PLAYER_TEMPLATE,
   {
     name: '番茄专注钟',
     description: '25/15/5 分钟专注与休息切换，自动统计完成次数',
@@ -669,11 +693,10 @@ export async function requestToolboxSdkAiAsk(params: {
   profile?: ChatApiProfile | null;
 }): Promise<{ ok: true; text: string } | { ok: false; error: string }> {
   const rawUrl = (params.profile ? params.profile.apiUrl : params.settings.apiUrl).trim();
-  const apiUrl = normalizeChatCompletionsUrl(rawUrl);
   const apiKey = (params.profile ? params.profile.apiKey : params.settings.apiKey).trim();
   const model = (params.profile ? params.profile.model : params.settings.model).trim();
 
-  if (!apiUrl || !apiKey || !model) {
+  if (!rawUrl || !apiKey || !model) {
     return {
       ok: false,
       error: '请先在桌面「设置 → 聊天 API」中配置接口地址、Key 与模型',
@@ -686,31 +709,23 @@ export async function requestToolboxSdkAiAsk(params: {
   }
   messages.push({ role: 'user', content: params.prompt.trim() });
 
-  try {
-    const response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages,
-        temperature: params.profile?.temperature ?? 0.75,
-        max_tokens: Math.min(2048, params.profile?.maxTokens ?? 1024),
-      }),
-    });
+  const res = await executeUnifiedChatRequest({
+    rawUrl,
+    apiKey,
+    model,
+    protocol: params.profile?.protocol ?? params.settings.protocol ?? 'auto',
+    proxyMode: params.profile?.useProxy ?? params.settings.useProxy ?? 'auto',
+    useStream: params.profile?.useStream ?? true,
+    autoCompatRetry: params.profile?.autoCompatRetry ?? true,
+    messages,
+    temperature: params.profile?.temperature ?? 0.75,
+    maxTokens: Math.min(2048, params.profile?.maxTokens ?? 1024),
+  });
 
-    if (!response.ok) {
-      return { ok: false, error: `接口请求失败 (${response.status})` };
-    }
-    const data = (await response.json()) as unknown;
-    const cleaned = stripReasoningBlocks(extractModelReplyText(data)).trim();
-    if (!cleaned) return { ok: false, error: '模型返回为空' };
-    return { ok: true, text: cleaned };
-  } catch {
-    return { ok: false, error: '网络请求失败，请检查接口配置' };
-  }
+  if (!res.ok) return { ok: false, error: res.error };
+  const cleaned = stripReasoningBlocks(res.text).trim();
+  if (!cleaned) return { ok: false, error: '模型返回为空' };
+  return { ok: true, text: cleaned };
 }
 
 function parseGeneratedAppPayload(
@@ -796,11 +811,10 @@ export async function generateToolboxAppWithAi(params: {
   | { ok: false; error: string }
 > {
   const rawUrl = (params.profile ? params.profile.apiUrl : params.settings.apiUrl).trim();
-  const apiUrl = normalizeChatCompletionsUrl(rawUrl);
   const apiKey = (params.profile ? params.profile.apiKey : params.settings.apiKey).trim();
   const model = (params.profile ? params.profile.model : params.settings.model).trim();
 
-  if (!apiUrl || !apiKey || !model) {
+  if (!rawUrl || !apiKey || !model) {
     return {
       ok: false,
       error: '请先在桌面「设置 → 聊天 API」中配置接口地址、Key 与模型名称',
@@ -833,44 +847,38 @@ export async function generateToolboxAppWithAi(params: {
       ? `请基于现有微应用源码，按用户的最新要求修改并完善：\n\n【修改要求】\n${params.userPrompt.trim()}\n\n【当前 HTML 源码】\n${params.currentHtml.trim()}`
       : `请生成一个手机端微应用：\n名称偏好：${params.desiredName?.trim() || '由你起一个贴切短名'}\n需求描述：${params.userPrompt.trim()}`;
 
-  try {
-    const response = await fetch(apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        model,
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-        temperature: 0.45,
-        max_tokens: Math.max(2400, params.profile?.maxTokens ?? 3200),
-      }),
-    });
+  const res = await executeUnifiedChatRequest({
+    rawUrl,
+    apiKey,
+    model,
+    protocol: params.profile?.protocol ?? params.settings.protocol ?? 'auto',
+    proxyMode: params.profile?.useProxy ?? params.settings.useProxy ?? 'auto',
+    useStream: params.profile?.useStream ?? true,
+    autoCompatRetry: params.profile?.autoCompatRetry ?? true,
+    messages: [
+      { role: 'system', content: systemPrompt },
+      { role: 'user', content: userContent },
+    ],
+    temperature: 0.45,
+    maxTokens: Math.max(2400, params.profile?.maxTokens ?? 3200),
+  });
 
-    if (!response.ok) {
-      return { ok: false, error: `生成接口请求失败 (${response.status})` };
-    }
-
-    const data = (await response.json()) as unknown;
-    const text = stripReasoningBlocks(extractModelReplyText(data)).trim();
-    const parsed = parseGeneratedAppPayload(
-      text,
-      params.desiredName?.trim() || params.userPrompt.trim().slice(0, 10) || '定制工具',
-      params.desiredIcon ?? 'wrench'
-    );
-
-    if (!parsed) {
-      return { ok: false, error: '未能解析出有效微应用代码，请重试或换更具体的描述' };
-    }
-
-    return { ok: true, ...parsed };
-  } catch {
-    return { ok: false, error: '网络请求失败，请检查聊天 API 配置与跨域设置' };
+  if (!res.ok) {
+    return { ok: false, error: res.error };
   }
+
+  const text = stripReasoningBlocks(res.text).trim();
+  const parsed = parseGeneratedAppPayload(
+    text,
+    params.desiredName?.trim() || params.userPrompt.trim().slice(0, 10) || '定制工具',
+    params.desiredIcon ?? 'wrench'
+  );
+
+  if (!parsed) {
+    return { ok: false, error: '未能解析出有效微应用代码，请重试或换更具体的描述' };
+  }
+
+  return { ok: true, ...parsed };
 }
 
 function escapePlaceholderText(raw: string): string {
@@ -1160,6 +1168,7 @@ export function exportToolboxAppJson(tool: ToolboxApp): string {
       iconName: tool.iconName,
       accentColor: tool.accentColor || '',
       prompt: tool.prompt,
+      nativeRunner: tool.nativeRunner,
       html: tool.html,
     },
     null,
@@ -1180,9 +1189,15 @@ export function parseToolboxAppImportJson(raw: string):
       iconName: ToolboxIconKey;
       accentColor: string;
       prompt: string;
+      nativeRunner: 'music_player';
       html: string;
     }>;
-    if (!obj || typeof obj !== 'object' || typeof obj.html !== 'string' || !obj.html.trim()) {
+    const isNativeMusic = obj?.nativeRunner === 'music_player';
+    if (
+      !obj ||
+      typeof obj !== 'object' ||
+      (!isNativeMusic && (typeof obj.html !== 'string' || !obj.html.trim()))
+    ) {
       return { ok: false, error: 'JSON 中缺少有效的 html 应用代码' };
     }
     const iconName = TOOLBOX_ICON_KEYS.includes(obj.iconName as ToolboxIconKey)
@@ -1196,7 +1211,8 @@ export function parseToolboxAppImportJson(raw: string):
         iconName,
         accentColor: typeof obj.accentColor === 'string' ? obj.accentColor : undefined,
         prompt: typeof obj.prompt === 'string' ? obj.prompt : '',
-        html: obj.html.trim(),
+        nativeRunner: isNativeMusic ? 'music_player' : undefined,
+        html: typeof obj.html === 'string' ? obj.html.trim() : '',
       },
     };
   } catch {

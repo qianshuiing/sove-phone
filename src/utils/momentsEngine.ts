@@ -13,14 +13,9 @@ import type {
   TokenUsageRecord,
   UserMask,
 } from '../types/models';
+import { executeUnifiedChatRequest } from './apiTransportEngine';
 import { generateImageViaApi } from './mediaApiEngine';
-import {
-  extractModelReplyText,
-  extractTokenUsage,
-  normalizeChatCompletionsUrl,
-  normalizeImagesUrl,
-  stripReasoningBlocks,
-} from './sillyTavernEngine';
+import { normalizeImagesUrl, stripReasoningBlocks } from './sillyTavernEngine';
 import { formatContextTimePrompt, getEffectiveNow } from './timeEngine';
 
 export interface MomentsChatApiConfig {
@@ -29,6 +24,9 @@ export interface MomentsChatApiConfig {
   apiKey: string;
   model: string;
   temperature: number;
+  protocol?: ChatApiProfile['protocol'];
+  useProxy?: ChatApiProfile['useProxy'];
+  useStream?: boolean;
 }
 
 export function resolveMomentsChatApiConfig(
@@ -36,23 +34,25 @@ export function resolveMomentsChatApiConfig(
   profile?: ChatApiProfile | null
 ): MomentsChatApiConfig {
   const rawUrl = (profile ? profile.apiUrl : aiSettings.apiUrl).trim();
-  const apiUrl = normalizeChatCompletionsUrl(rawUrl);
   const apiKey = (profile ? profile.apiKey : aiSettings.apiKey).trim();
   const model = (profile ? profile.model : aiSettings.model).trim();
   const temperature = profile?.temperature ?? 0.85;
 
   return {
-    ready: Boolean(apiUrl && apiKey && model),
-    apiUrl,
+    ready: Boolean(rawUrl && apiKey && model),
+    apiUrl: rawUrl,
     apiKey,
     model,
     temperature: Number.isFinite(temperature) ? temperature : 0.85,
+    protocol: profile?.protocol ?? aiSettings.protocol ?? 'auto',
+    useProxy: profile?.useProxy ?? aiSettings.useProxy ?? 'auto',
+    useStream: profile?.useStream ?? true,
   };
 }
 
 export function isMomentsImageApiReady(settings: ImageApiSettings): boolean {
   if (!settings.enabled) return false;
-  const url = normalizeImagesUrl(settings.apiUrl);
+  const url = normalizeImagesUrl(settings.apiUrl, settings.provider, settings.model);
   const key = settings.apiKey.trim();
   return Boolean(url && key);
 }
@@ -305,38 +305,35 @@ export async function runSpontaneousMomentsRound(params: {
   ];
 
   try {
-    const response = await fetch(apiCfg.apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiCfg.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: apiCfg.model,
-        messages: requestMessages,
-        temperature: Math.min(1.05, Math.max(0.7, apiCfg.temperature)),
-        max_tokens: 1400,
-      }),
+    const res = await executeUnifiedChatRequest({
+      rawUrl: apiCfg.apiUrl,
+      apiKey: apiCfg.apiKey,
+      model: apiCfg.model,
+      protocol: apiCfg.protocol,
+      proxyMode: apiCfg.useProxy,
+      useStream: apiCfg.useStream,
+      autoCompatRetry: true,
+      messages: requestMessages,
+      temperature: Math.min(1.05, Math.max(0.7, apiCfg.temperature)),
+      maxTokens: 1400,
     });
 
-    if (!response.ok) {
-      return { ok: false, error: `圈子动态生成失败 (${response.status})` };
+    if (!res.ok) {
+      return { ok: false, error: `圈子动态生成失败：${res.error}` };
     }
 
-    const rawJson = (await response.json()) as unknown;
-    const rawText = stripReasoningBlocks(extractModelReplyText(rawJson)).trim();
+    const rawText = stripReasoningBlocks(res.text).trim();
 
     if (params.onTokenUsage && params.characters[0]) {
-      const usage = extractTokenUsage(rawJson, requestMessages, rawText);
       params.onTokenUsage({
         characterId: params.characters[0].id,
         characterName: '圈子动态',
         mode: 'chat',
-        promptTokens: usage.promptTokens,
-        completionTokens: usage.completionTokens,
-        cachedTokens: usage.cachedTokens,
-        totalTokens: usage.totalTokens,
-        isEstimated: usage.isEstimated,
+        promptTokens: res.usage.promptTokens,
+        completionTokens: res.usage.completionTokens,
+        cachedTokens: res.usage.cachedTokens,
+        totalTokens: res.usage.totalTokens,
+        isEstimated: res.usage.isEstimated,
         model: apiCfg.model,
       });
     }
@@ -542,30 +539,28 @@ export async function triggerReactionsToUserMomentsActivity(params: {
     .join('\n\n');
 
   try {
-    const response = await fetch(apiCfg.apiUrl, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiCfg.apiKey}`,
-      },
-      body: JSON.stringify({
-        model: apiCfg.model,
-        messages: [
-          {
-            role: 'system',
-            content:
-              '你是朋友圈互动响应导演，仅输出合法 JSON，严格尊重各角色性格、记忆及单向关系称呼。',
-          },
-          { role: 'user', content: prompt },
-        ],
-        temperature: Math.min(1.0, Math.max(0.7, apiCfg.temperature)),
-        max_tokens: 700,
-      }),
+    const res = await executeUnifiedChatRequest({
+      rawUrl: apiCfg.apiUrl,
+      apiKey: apiCfg.apiKey,
+      model: apiCfg.model,
+      protocol: apiCfg.protocol,
+      proxyMode: apiCfg.useProxy,
+      useStream: apiCfg.useStream,
+      autoCompatRetry: true,
+      messages: [
+        {
+          role: 'system',
+          content:
+            '你是朋友圈互动响应导演，仅输出合法 JSON，严格尊重各角色性格、记忆及单向关系称呼。',
+        },
+        { role: 'user', content: prompt },
+      ],
+      temperature: Math.min(1.0, Math.max(0.7, apiCfg.temperature)),
+      maxTokens: 700,
     });
-    if (!response.ok) return;
+    if (!res.ok) return;
 
-    const rawJson = (await response.json()) as unknown;
-    const rawText = stripReasoningBlocks(extractModelReplyText(rawJson)).trim();
+    const rawText = stripReasoningBlocks(res.text).trim();
     const parsed = parseJsonObjectLoose<{
       likeCharIds?: string[];
       comments?: Array<{ characterId?: string; replyToName?: string; content?: string }>;

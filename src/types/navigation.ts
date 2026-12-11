@@ -14,7 +14,8 @@ export type HomeAppId =
   | 'promptlab'
   | 'toolbox'
   | 'zcode'
-  | 'moments';
+  | 'moments'
+  | 'xubuxue';
 
 export interface BottomNavItem {
   id: BottomTabId;
