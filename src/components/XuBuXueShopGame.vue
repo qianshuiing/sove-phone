@@ -250,7 +250,7 @@ function handleUpgradeTier() {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
+  <div class="flex min-h-full flex-col gap-3">
     <!-- Storefront Visual Card -->
     <section
       aria-label="温馨美食小店外观"
@@ -438,7 +438,7 @@ function handleUpgradeTier() {
     <section
       v-if="currentOrder"
       aria-label="顾客点单台"
-      class="rounded-3xl border border-theme-border bg-theme-surface p-4"
+      class="flex flex-1 flex-col justify-between rounded-3xl border border-theme-border bg-theme-surface p-4"
     >
       <!-- Guest & Ordered Dish -->
       <div class="flex items-center gap-3 border-b border-theme-border/70 pb-3">

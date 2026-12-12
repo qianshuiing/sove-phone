@@ -1527,16 +1527,24 @@ function getBubbleInlineStyle(role: 'user' | 'character'): Record<string, string
     visual.bubbleStyle === 'card_note'
       ? Math.max(8, visual.bubbleRadius - 4)
       : visual.bubbleRadius;
+  const scopedCss = activeRoomScopedCss.value;
+  const hasCustomBubbleBg =
+    role === 'user'
+      ? /\.chat-bubble-user[^}]*background(?:-color|-image)?\s*:/i.test(scopedCss)
+      : /\.chat-bubble-char[^}]*background(?:-color|-image)?\s*:/i.test(scopedCss);
   const style: Record<string, string> = {
     borderRadius: `${radius}px`,
   };
-  if (role === 'user') {
-    if (visual.userBubbleBg) style.backgroundColor = visual.userBubbleBg;
-    if (visual.userBubbleText) style.color = visual.userBubbleText;
-  } else {
-    if (visual.charBubbleBg) style.backgroundColor = visual.charBubbleBg;
-    if (visual.charBubbleText) style.color = visual.charBubbleText;
+  const bg = role === 'user' ? visual.userBubbleBg : visual.charBubbleBg;
+  const fg = role === 'user' ? visual.userBubbleText : visual.charBubbleText;
+  if (bg && !hasCustomBubbleBg) {
+    style.backgroundColor = bg;
   }
+  if (bg && /rgba?\(|hsla?\(/i.test(bg)) {
+    style.backdropFilter = 'blur(10px)';
+    style.WebkitBackdropFilter = 'blur(10px)';
+  }
+  if (fg) style.color = fg;
   return style;
 }
 
@@ -2329,13 +2337,13 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           v-model="draftMessage"
           type="text"
           :placeholder="isManualTriggerMode ? '可连发多条，再点右侧让TA读...' : '输入消息...'"
-          class="min-h-[44px] min-w-0 flex-1 rounded-2xl border border-theme-border bg-theme-bg/90 px-3 text-sm text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+          class="chat-input-field min-h-[44px] min-w-0 flex-1 rounded-2xl border border-theme-border bg-theme-bg/90 px-3 text-sm text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
         />
 
         <button
           type="submit"
           aria-label="发送"
-          class="flex h-11 w-10 shrink-0 items-center justify-center rounded-2xl bg-theme-accent text-theme-on-accent transition-colors duration-150 hover:bg-theme-accent-deep active:scale-95 disabled:opacity-45"
+          class="chat-send-btn flex h-11 w-10 shrink-0 items-center justify-center rounded-2xl bg-theme-accent text-theme-on-accent transition-colors duration-150 hover:bg-theme-accent-deep active:scale-95 disabled:opacity-45"
           :disabled="!draftMessage.trim() || (!isManualTriggerMode && (isReplying || isTypingDelivering))"
         >
           <Send :size="16" :stroke-width="2" />

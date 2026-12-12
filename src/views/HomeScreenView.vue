@@ -628,6 +628,22 @@ function exitEditMode() {
   selectedInstanceId.value = null;
 }
 
+function enterEditModeFromWidget(item: DesktopItemRef) {
+  if (isEditing.value) return;
+  isEditing.value = true;
+  selectedInstanceId.value = item.instanceId;
+  isSwipingTrack = false;
+}
+
+function handleWidgetSwipe(deltaX: number) {
+  if (isEditing.value) return;
+  if (deltaX < 0 && currentPageIndex.value < pages.value.length - 1) {
+    currentPageIndex.value += 1;
+  } else if (deltaX > 0 && currentPageIndex.value > 0) {
+    currentPageIndex.value -= 1;
+  }
+}
+
 onBeforeUnmount(() => {
   clearLongPressTimer();
   detachDragWindowListeners();
@@ -889,16 +905,17 @@ onBeforeUnmount(() => {
               </button>
             </div>
 
-            <!-- Custom Widget (2x2 or 4x2) -->
+            <!-- Custom Widget (flexible WxH grid span) -->
             <div
               v-else
-              class="relative h-full w-full cursor-pointer"
-              @click="handleItemClick(item)"
+              class="relative h-full w-full"
             >
               <DesktopWidgetCard
                 v-if="getWidgetTemplate(item)"
                 :widget="getWidgetTemplate(item)!"
                 :scope-id="`widget_${item.instanceId}`"
+                @longpress="enterEditModeFromWidget(item)"
+                @swipe="handleWidgetSwipe"
               />
               <div
                 v-else
@@ -906,6 +923,13 @@ onBeforeUnmount(() => {
               >
                 小组件已删除
               </div>
+
+              <!-- Transparent overlay in edit mode so drag/tap/reorder works cleanly over sandboxed iframes -->
+              <div
+                v-if="isEditing"
+                class="absolute inset-0 z-[5] cursor-grab active:cursor-grabbing rounded-[22px]"
+                @click="handleItemClick(item)"
+              />
 
               <button
                 v-if="isEditing"

@@ -198,6 +198,31 @@ const scopedMufyRoomCss = computed(() => {
   return scopeStoryMufyCss(combined, '#story-room-stage');
 });
 
+function getStoryCardStyle(role: 'user' | 'character'): Record<string, string | undefined> {
+  const customCss = scopedMufyRoomCss.value;
+  const hasCustomCardBg =
+    role === 'user'
+      ? /\.story-card-user[^}]*background(?:-color|-image)?\s*:/i.test(customCss)
+      : /\.story-card(?:-ai)?[^}]*background(?:-color|-image)?\s*:/i.test(customCss);
+
+  const visualBg =
+    role === 'user' ? syncedChatVisual.value?.userBubbleBg : syncedChatVisual.value?.charBubbleBg;
+  const visualText =
+    role === 'user' ? syncedChatVisual.value?.userBubbleText : syncedChatVisual.value?.charBubbleText;
+  const fallbackBg = role === 'user' ? activeTheme.value.accentSoft : activeTheme.value.bg;
+  const resolvedBg = visualBg || fallbackBg;
+  const isTranslucent = /rgba?\(|hsla?\(/i.test(resolvedBg);
+
+  return {
+    backgroundColor: hasCustomCardBg ? undefined : resolvedBg,
+    borderColor: activeTheme.value.border,
+    color: visualText || activeTheme.value.text,
+    borderRadius: syncedChatVisual.value ? `${syncedChatVisual.value.bubbleRadius}px` : undefined,
+    backdropFilter: isTranslucent ? 'blur(10px)' : undefined,
+    WebkitBackdropFilter: isTranslucent ? 'blur(10px)' : undefined,
+  };
+}
+
 const activeMessages = computed<ChatMessage[]>(() => {
   if (!activeCharacter.value) return [];
   return storyChats.value[activeCharacter.value.id] ?? [];
@@ -1328,27 +1353,13 @@ async function handleSummarizeNow() {
           :key="msg.id"
           class="story-card rounded-3xl border p-4 shadow-[0_4px_16px_rgba(47,58,68,0.05)] transition-colors"
           :class="msg.senderRole === 'user' ? 'story-card-user' : 'story-card-ai'"
-          :style="
-            msg.senderRole === 'user'
-              ? {
-                  backgroundColor: syncedChatVisual?.userBubbleBg || activeTheme.accentSoft,
-                  borderColor: activeTheme.border,
-                  color: syncedChatVisual?.userBubbleText || activeTheme.text,
-                  borderRadius: syncedChatVisual ? `${syncedChatVisual.bubbleRadius}px` : undefined,
-                }
-              : {
-                  backgroundColor: syncedChatVisual?.charBubbleBg || activeTheme.bg,
-                  borderColor: activeTheme.border,
-                  color: syncedChatVisual?.charBubbleText || activeTheme.text,
-                  borderRadius: syncedChatVisual ? `${syncedChatVisual.bubbleRadius}px` : undefined,
-                }
-          "
+          :style="getStoryCardStyle(msg.senderRole)"
         >
           <!-- Card Header -->
           <div class="mb-2.5 flex items-center justify-between gap-2 border-b pb-2" :style="{ borderColor: activeTheme.border }">
             <div class="flex min-w-0 items-center gap-2">
               <span
-                class="text-xs font-semibold truncate"
+                class="story-sender-name text-xs font-semibold truncate"
                 :style="{ color: activeTheme.accent }"
               >
                 {{ msg.senderRole === 'user' ? (effectiveUserMask?.name?.trim() || '我的行动 / 话语') : msg.senderName }}
@@ -1563,14 +1574,14 @@ async function handleSummarizeNow() {
             v-model="draftInput"
             rows="2"
             placeholder="输入你的行动、对白或剧情走向..."
-            class="min-h-[44px] max-h-28 flex-1 resize-none rounded-2xl border border-theme-border bg-theme-surface px-3 py-2 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+            class="story-input-field min-h-[44px] max-h-28 flex-1 resize-none rounded-2xl border border-theme-border bg-theme-surface px-3 py-2 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
 
           <div class="flex shrink-0 flex-col gap-1.5">
             <button
               type="button"
               :disabled="isReplying || !draftInput.trim()"
-              class="flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-theme-accent px-3.5 text-xs font-medium text-theme-on-accent transition-opacity disabled:opacity-45"
+              class="story-send-btn flex min-h-[40px] items-center justify-center gap-1 rounded-xl bg-theme-accent px-3.5 text-xs font-medium text-theme-on-accent transition-opacity disabled:opacity-45"
               @click="handleSendStoryInput()"
             >
               <Send :size="14" />

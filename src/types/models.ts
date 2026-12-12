@@ -475,12 +475,14 @@ export interface MistSplashSettings {
   quotes: string[];
 }
 
-export type DesktopWidgetSize = '2x2' | '4x2';
+export type DesktopWidgetSize = string;
 
 export interface CustomWidgetTemplate {
   id: string;
   name: string;
   size: DesktopWidgetSize;
+  spanCols?: number;
+  spanRows?: number;
   title: string;
   subtitle: string;
   imageUrl: string;

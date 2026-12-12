@@ -1025,6 +1025,321 @@ export function parseSillyTavernWorldBookJson(
   throw new Error('文件中未找到酒馆世界书条目（entries / character_book）');
 }
 
+async function readTextFileSmart(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer);
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(buffer);
+    } catch {
+      return new TextDecoder('utf-8').decode(buffer);
+    }
+  }
+}
+
+function splitKeywordsList(raw: string): string[] {
+  return raw
+    .split(/[,，、;；|]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+export function parseTextToWorldBook(
+  rawText: string,
+  fallbackName = '导入世界书'
+): WorldBook {
+  const normalized = rawText.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').trim();
+  if (!normalized) {
+    throw new Error('TXT 文件内容为空，无法导入世界书');
+  }
+
+  // If the .txt file actually contains SillyTavern JSON payload, parse it directly
+  if (normalized.startsWith('{') || normalized.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(normalized);
+      return parseSillyTavernWorldBookJson(parsed, fallbackName);
+    } catch {
+      // Fall through to plain-text parsing if not valid World Info JSON
+    }
+  }
+
+  let bookName = fallbackName.trim() || '导入世界书';
+  let bookDescription = '';
+  const bookTags: string[] = [];
+
+  const lines = normalized.split('\n');
+  let cursor = 0;
+
+  // Extract optional top-level metadata lines before the first entry/divider
+  while (cursor < Math.min(lines.length, 10)) {
+    const line = lines[cursor].trim();
+    if (!line) {
+      cursor += 1;
+      continue;
+    }
+    const nameMatch = line.match(/^(?:世界书名称|世界观名称|书名|Book\s*Name)\s*[:：]\s*(.+)$/i);
+    if (nameMatch) {
+      bookName = nameMatch[1].trim() || bookName;
+      cursor += 1;
+      continue;
+    }
+    const descMatch = line.match(/^(?:世界书简介|简介|说明|世界观简介|Description)\s*[:：]\s*(.+)$/i);
+    if (descMatch) {
+      bookDescription = descMatch[1].trim();
+      cursor += 1;
+      continue;
+    }
+    const tagMatch = line.match(/^(?:标签|分类标签|Tags)\s*[:：]\s*(.+)$/i);
+    if (tagMatch) {
+      for (const t of splitKeywordsList(tagMatch[1])) {
+        if (!bookTags.includes(t)) bookTags.push(t);
+      }
+      cursor += 1;
+      continue;
+    }
+    break;
+  }
+
+  interface RawSection {
+    headingTitle: string;
+    lines: string[];
+    explicitStructured: boolean;
+  }
+
+  const sections: RawSection[] = [];
+  let current: RawSection = { headingTitle: '', lines: [], explicitStructured: false };
+  let sawDelimiter = false;
+
+  const pushCurrentIfAny = () => {
+    if (current.headingTitle || current.lines.some((l) => l.trim().length > 0)) {
+      sections.push(current);
+    }
+  };
+
+  for (let i = cursor; i < lines.length; i += 1) {
+    const rawLine = lines[i];
+    const trimmed = rawLine.trim();
+    const prevBlank = i === cursor || lines[i - 1].trim() === '';
+
+    // 1. Horizontal divider (--- / === / ***)
+    if (/^(?:-{3,}|={3,}|\*{3,}|—{3,})\s*$/.test(trimmed)) {
+      pushCurrentIfAny();
+      current = { headingTitle: '', lines: [], explicitStructured: true };
+      sawDelimiter = true;
+      continue;
+    }
+
+    // 2. Markdown heading (# Title / ## Title / ### Title)
+    const mdMatch = trimmed.match(/^#{1,4}\s+(.+?)\s*$/);
+    if (mdMatch) {
+      // If current only had an empty top-level H1 heading, treat it as bookName
+      if (
+        sections.length === 0 &&
+        current.headingTitle &&
+        current.lines.every((l) => !l.trim())
+      ) {
+        bookName = current.headingTitle;
+      } else {
+        pushCurrentIfAny();
+      }
+      current = {
+        headingTitle: mdMatch[1].trim(),
+        lines: [],
+        explicitStructured: true,
+      };
+      sawDelimiter = true;
+      continue;
+    }
+
+    // 3. Chinese bracket heading (【词条名】) or standalone [词条名]
+    const cnBracketMatch = trimmed.match(/^【([^】\n]{1,40})】\s*(.*)$/);
+    if (cnBracketMatch) {
+      pushCurrentIfAny();
+      current = {
+        headingTitle: cnBracketMatch[1].trim(),
+        lines: cnBracketMatch[2].trim() ? [cnBracketMatch[2].trim()] : [],
+        explicitStructured: true,
+      };
+      sawDelimiter = true;
+      continue;
+    }
+
+    const sqBracketMatch = prevBlank ? trimmed.match(/^\[([^\[\]\n]{1,40})\]\s*(.*)$/) : null;
+    if (sqBracketMatch) {
+      pushCurrentIfAny();
+      current = {
+        headingTitle: sqBracketMatch[1].trim(),
+        lines: sqBracketMatch[2].trim() ? [sqBracketMatch[2].trim()] : [],
+        explicitStructured: true,
+      };
+      sawDelimiter = true;
+      continue;
+    }
+
+    // 4. Explicit entry marker line (条目名: xxx / 词条: xxx)
+    const entryStartMatch = trimmed.match(
+      /^(?:条目名?|词条名?|设定名|Entry|Title)\s*[:：]\s*(.+)$/i
+    );
+    if (entryStartMatch) {
+      pushCurrentIfAny();
+      current = {
+        headingTitle: entryStartMatch[1].trim(),
+        lines: [],
+        explicitStructured: true,
+      };
+      sawDelimiter = true;
+      continue;
+    }
+
+    current.lines.push(rawLine);
+  }
+  pushCurrentIfAny();
+
+  const builtEntries: WorldBookEntry[] = [];
+
+  for (let idx = 0; idx < sections.length; idx += 1) {
+    const sec = sections[idx];
+    let title = sec.headingTitle;
+    const keys: string[] = [];
+    const secondaryKeys: string[] = [];
+    let triggerMode: WorldBookEntry['triggerMode'] | null = null;
+    let position: WorldBookEntry['position'] = 'before_char';
+    let order = 100 + idx;
+    const bodyLines: string[] = [];
+    let forceBodyMode = false;
+
+    const cleanLines = [...sec.lines];
+    while (cleanLines.length > 0 && !cleanLines[0].trim()) cleanLines.shift();
+    while (cleanLines.length > 0 && !cleanLines[cleanLines.length - 1].trim()) cleanLines.pop();
+
+    // If split by --- / === without a heading, check whether the first short line is the title
+    if (!title && sec.explicitStructured && cleanLines.length > 1) {
+      const firstTrimmed = cleanLines[0].trim();
+      if (
+        firstTrimmed.length <= 36 &&
+        !/^(?:关键词|触发词|次要关键词|常驻|位置|权重|内容|正文|设定|Keys?|Keywords?)\s*[:：]/i.test(
+          firstTrimmed
+        ) &&
+        !/[。！？.!?]$/.test(firstTrimmed)
+      ) {
+        title = firstTrimmed;
+        cleanLines.shift();
+      }
+    }
+
+    for (const line of cleanLines) {
+      const trimmed = line.trim();
+      if (!forceBodyMode) {
+        const keyMatch = trimmed.match(/^(?:主?关键词|触发词|Keys?|Keywords?)\s*[:：]\s*(.*)$/i);
+        if (keyMatch) {
+          for (const k of splitKeywordsList(keyMatch[1])) {
+            if (!keys.includes(k)) keys.push(k);
+          }
+          continue;
+        }
+        const secKeyMatch = trimmed.match(/^(?:次要关键词|过滤词|Secondary(?:\s*Keys?)?)\s*[:：]\s*(.*)$/i);
+        if (secKeyMatch) {
+          for (const k of splitKeywordsList(secKeyMatch[1])) {
+            if (!secondaryKeys.includes(k)) secondaryKeys.push(k);
+          }
+          continue;
+        }
+        const constMatch = trimmed.match(/^(?:常驻|触发方式|Constant|Trigger)\s*[:：]\s*(.+)$/i);
+        if (constMatch) {
+          triggerMode = /是|true|1|常驻|always|constant/i.test(constMatch[1])
+            ? 'constant'
+            : 'selective';
+          continue;
+        }
+        const posMatch = trimmed.match(/^(?:位置|插入位置|Position)\s*[:：]\s*(.+)$/i);
+        if (posMatch) {
+          const pv = posMatch[1];
+          if (/角色后|after/i.test(pv)) position = 'after_char';
+          else if (/深度|depth/i.test(pv)) position = 'at_depth';
+          else position = 'before_char';
+          continue;
+        }
+        const orderMatch = trimmed.match(/^(?:权重|排序|Order)\s*[:：]\s*(-?\d+)/i);
+        if (orderMatch) {
+          order = Number.parseInt(orderMatch[1], 10);
+          continue;
+        }
+        const contentMatch = trimmed.match(/^(?:内容|正文|设定内容|设定|Content)\s*[:：]\s*(.*)$/i);
+        if (contentMatch) {
+          if (contentMatch[1].trim()) bodyLines.push(contentMatch[1].trim());
+          forceBodyMode = true;
+          continue;
+        }
+      }
+      bodyLines.push(line);
+    }
+
+    const content = bodyLines.join('\n').trim();
+    if (!content && keys.length === 0) continue;
+
+    const finalTitle = title || keys[0] || (sections.length === 1 ? bookName : `条目 ${builtEntries.length + 1}`);
+    const isSinglePlainBlock = !sawDelimiter && sections.length === 1 && keys.length === 0;
+    const resolvedTriggerMode: WorldBookEntry['triggerMode'] =
+      triggerMode ?? (isSinglePlainBlock ? 'constant' : 'selective');
+
+    if (keys.length === 0 && resolvedTriggerMode === 'selective' && finalTitle.length <= 24) {
+      keys.push(finalTitle);
+    }
+
+    builtEntries.push({
+      id: createId('entry'),
+      title: finalTitle,
+      keys,
+      secondaryKeys,
+      triggerMode: resolvedTriggerMode,
+      position,
+      depth: 4,
+      order,
+      enabled: true,
+      content: content || finalTitle,
+      role: 'system',
+      selectiveLogic: 'and_any',
+      caseSensitive: false,
+      matchWholeWords: false,
+      useRegex: false,
+    });
+  }
+
+  if (builtEntries.length === 0) {
+    builtEntries.push({
+      id: createId('entry'),
+      title: bookName,
+      keys: [bookName],
+      secondaryKeys: [],
+      triggerMode: 'constant',
+      position: 'before_char',
+      depth: 4,
+      order: 100,
+      enabled: true,
+      content: normalized,
+      role: 'system',
+      selectiveLogic: 'and_any',
+      caseSensitive: false,
+      matchWholeWords: false,
+      useRegex: false,
+    });
+  }
+
+  return {
+    id: createId('wb'),
+    name: bookName,
+    description: bookDescription,
+    isGlobal: false,
+    tags: bookTags,
+    scanDepth: 8,
+    tokenBudget: 0,
+    recursiveScanning: false,
+    entries: builtEntries,
+    updatedAt: Date.now(),
+  };
+}
+
 export async function importSillyTavernWorldBookFile(file: File): Promise<WorldBook> {
   const lowerName = file.name.toLowerCase();
   const baseName = file.name.replace(/\.[^.]+$/, '') || '导入世界书';
@@ -1041,7 +1356,12 @@ export async function importSillyTavernWorldBookFile(file: File): Promise<WorldB
     return parseSillyTavernWorldBookJson(parsed, baseName);
   }
 
-  throw new Error('仅支持导入 .json 或包含角色卡元数据的 .png 酒馆世界书文件');
+  if (lowerName.endsWith('.txt')) {
+    const text = await readTextFileSmart(file);
+    return parseTextToWorldBook(text, baseName);
+  }
+
+  throw new Error('仅支持导入 .json、.txt 或包含角色卡元数据的 .png 世界书文件');
 }
 
 export interface SimulatorWorldExportSource {

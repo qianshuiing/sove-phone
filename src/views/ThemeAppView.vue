@@ -34,13 +34,12 @@ import {
 } from 'lucide-vue-next';
 import DesktopWidgetCard from '../components/DesktopWidgetCard.vue';
 import ElasticSwitch from '../components/ElasticSwitch.vue';
-import { createId, SPLASH_EFFECT_PRESETS, useAppStore } from '../composables/useAppStore';
+import { createId, parseWidgetSpan, SPLASH_EFFECT_PRESETS, useAppStore } from '../composables/useAppStore';
 import type {
   ChatBubbleLayoutStyle,
   ChatThemePreset,
   CustomWidgetTemplate,
   DesktopIconVisualStyle,
-  DesktopWidgetSize,
   GlobalThemePreset,
   SplashEffectId,
 } from '../types/models';
@@ -161,11 +160,23 @@ const selectedChatTheme = computed<ChatThemePreset | null>(() => {
 const selectedChatVisual = computed(() => resolveChatVisual(selectedChatTheme.value));
 
 // Custom widget editor
+const WIDGET_SIZE_PRESETS: Array<{ w: number; h: number; label: string }> = [
+  { w: 4, h: 1, label: '4×1 窄横条' },
+  { w: 2, h: 2, label: '2×2 方格' },
+  { w: 4, h: 2, label: '4×2 横条' },
+  { w: 2, h: 3, label: '2×3 竖卡' },
+  { w: 2, h: 4, label: '2×4 长竖卡' },
+  { w: 4, h: 3, label: '4×3 大卡' },
+  { w: 4, h: 4, label: '4×4 整屏' },
+];
+
 const editingWidgetId = ref<string | null>(null);
 const widgetDraft = ref<CustomWidgetTemplate>({
   id: '',
   name: '',
   size: '2x2',
+  spanCols: 2,
+  spanRows: 2,
   title: '',
   subtitle: '',
   imageUrl: '',
@@ -176,6 +187,19 @@ const widgetDraft = ref<CustomWidgetTemplate>({
   updatedAt: Date.now(),
 });
 const widgetFileInput = ref<HTMLInputElement | null>(null);
+
+const widgetDraftSpan = computed(() => parseWidgetSpan(widgetDraft.value));
+
+const widgetPreviewStyle = computed(() => {
+  const { w, h } = widgetDraftSpan.value;
+  // Base phone grid cell size ~ 76px wide x 88px tall with 10px/12px gaps
+  const widthPct = Math.round((w / 4) * 100);
+  const heightPx = Math.round(h * 74 + Math.max(0, h - 1) * 10);
+  return {
+    width: `${widthPct}%`,
+    height: `${heightPx}px`,
+  };
+});
 
 // Splash screen customization draft
 const splashFileInput = ref<HTMLInputElement | null>(null);
@@ -457,8 +481,10 @@ function startNewWidget() {
     id: createId('widget'),
     name: `小组件 ${customWidgets.value.length + 1}`,
     size: '2x2',
+    spanCols: 2,
+    spanRows: 2,
     title: '今日心情',
-    subtitle: '点击桌面长按可自由移动或跨屏放置',
+    subtitle: '长按桌面可自由移动或跨屏放置',
     imageUrl: '',
     html: WIDGET_STARTER_HTML,
     css: WIDGET_STARTER_CSS,
@@ -469,17 +495,25 @@ function startNewWidget() {
 }
 
 function editExistingWidget(widget: CustomWidgetTemplate) {
+  const span = parseWidgetSpan(widget);
   editingWidgetId.value = widget.id;
   widgetDraft.value = {
     ...widget,
-    frameless: widget.frameless ?? Boolean(widget.html.trim()),
+    size: `${span.w}x${span.h}`,
+    spanCols: span.w,
+    spanRows: span.h,
+    frameless: widget.frameless ?? Boolean(widget.html.trim() || widget.css.trim()),
     autoScale: widget.autoScale !== false,
   };
   notice.value = null;
 }
 
-function setWidgetSize(size: DesktopWidgetSize) {
-  widgetDraft.value.size = size;
+function setWidgetSpan(cols: number, rows: number) {
+  const w = Math.max(1, Math.min(4, Math.round(cols)));
+  const h = Math.max(1, Math.min(4, Math.round(rows)));
+  widgetDraft.value.spanCols = w;
+  widgetDraft.value.spanRows = h;
+  widgetDraft.value.size = `${w}x${h}`;
 }
 
 function handleWidgetImageUpload(event: Event) {
@@ -1596,31 +1630,71 @@ function handleResetSplashSettings() {
           </div>
 
           <div>
-            <label class="block text-xs font-medium text-theme-accent-deep">组件尺寸</label>
-            <div class="mt-1 grid grid-cols-2 gap-2">
+            <div class="flex items-center justify-between gap-2">
+              <label class="block text-xs font-medium text-theme-accent-deep">组件网格尺寸（自由适配小手机）</label>
+              <span class="text-[11px] font-semibold text-theme-ink tabular-nums">
+                {{ widgetDraftSpan.w }} 列 × {{ widgetDraftSpan.h }} 行
+              </span>
+            </div>
+
+            <!-- Flexible Cols x Rows Steppers -->
+            <div class="mt-1.5 grid grid-cols-2 gap-2">
+              <div class="flex items-center justify-between rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5">
+                <span class="text-[11px] text-theme-ink-muted">横向占列</span>
+                <div class="flex items-center gap-1">
+                  <button
+                    v-for="c in [1, 2, 3, 4]"
+                    :key="`col_${c}`"
+                    type="button"
+                    class="flex h-7 w-7 items-center justify-center rounded-lg text-xs font-semibold transition-colors"
+                    :class="
+                      widgetDraftSpan.w === c
+                        ? 'bg-theme-accent text-theme-on-accent'
+                        : 'bg-theme-surface-soft text-theme-ink-muted hover:text-theme-ink'
+                    "
+                    @click="setWidgetSpan(c, widgetDraftSpan.h)"
+                  >
+                    {{ c }}
+                  </button>
+                </div>
+              </div>
+
+              <div class="flex items-center justify-between rounded-xl border border-theme-border bg-theme-bg px-2.5 py-1.5">
+                <span class="text-[11px] text-theme-ink-muted">纵向占行</span>
+                <div class="flex items-center gap-1">
+                  <button
+                    v-for="r in [1, 2, 3, 4]"
+                    :key="`row_${r}`"
+                    type="button"
+                    class="flex h-7 w-7 items-center justify-center rounded-lg text-xs font-semibold transition-colors"
+                    :class="
+                      widgetDraftSpan.h === r
+                        ? 'bg-theme-accent text-theme-on-accent'
+                        : 'bg-theme-surface-soft text-theme-ink-muted hover:text-theme-ink'
+                    "
+                    @click="setWidgetSpan(widgetDraftSpan.w, r)"
+                  >
+                    {{ r }}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <!-- Quick Presets -->
+            <div class="mt-2 flex flex-wrap gap-1.5">
               <button
+                v-for="preset in WIDGET_SIZE_PRESETS"
+                :key="preset.label"
                 type="button"
-                class="min-h-[38px] rounded-xl border text-xs font-medium transition-colors"
+                class="min-h-[28px] rounded-lg border px-2 text-[11px] font-medium transition-colors"
                 :class="
-                  widgetDraft.size === '2x2'
-                    ? 'border-theme-accent bg-theme-tint text-theme-ink'
-                    : 'border-theme-border bg-theme-bg text-theme-ink-muted'
+                  widgetDraftSpan.w === preset.w && widgetDraftSpan.h === preset.h
+                    ? 'border-theme-accent bg-theme-tint text-theme-accent-deep'
+                    : 'border-theme-border bg-theme-surface-soft text-theme-ink-muted hover:text-theme-ink'
                 "
-                @click="setWidgetSize('2x2')"
+                @click="setWidgetSpan(preset.w, preset.h)"
               >
-                2×2 小方格
-              </button>
-              <button
-                type="button"
-                class="min-h-[38px] rounded-xl border text-xs font-medium transition-colors"
-                :class="
-                  widgetDraft.size === '4x2'
-                    ? 'border-theme-accent bg-theme-tint text-theme-ink'
-                    : 'border-theme-border bg-theme-bg text-theme-ink-muted'
-                "
-                @click="setWidgetSize('4x2')"
-              >
-                4×2 横条
+                {{ preset.label }}
               </button>
             </div>
           </div>
@@ -1682,7 +1756,7 @@ function handleResetSplashSettings() {
 
           <div>
             <div class="flex items-center justify-between">
-              <label class="text-xs font-medium text-theme-accent-deep">自定义 HTML（支持 &#123;&#123;title&#125;&#125; / &#123;&#123;subtitle&#125;&#125; / &#123;&#123;image&#125;&#125;）</label>
+              <label class="text-xs font-medium text-theme-accent-deep">美化代码 / HTML（支持 &lt;style&gt; 与 &lt;script&gt;）</label>
               <button
                 type="button"
                 class="text-[11px] font-medium text-theme-accent-deep"
@@ -1692,20 +1766,20 @@ function handleResetSplashSettings() {
               </button>
             </div>
             <p class="mt-0.5 text-[11px] text-theme-ink-muted">
-              可直接粘贴 Mufy 小组件代码，内联 &lt;style&gt; 与安全 &lt;svg&gt; 图标会自动解析生效。
+              可直接粘贴完整美化代码或 Mufy 小组件代码，完整兼容 &lt;style&gt;、&lt;script&gt; 动效、实时时间/点按交互与 &#123;&#123;title&#125;&#125; / &#123;&#123;subtitle&#125;&#125; / &#123;&#123;image&#125;&#125;。
             </p>
             <textarea
               v-model="widgetDraft.html"
-              rows="4"
+              rows="5"
               class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg p-2 font-mono text-xs text-theme-ink focus:outline-none"
             />
           </div>
 
           <div>
-            <label class="block text-xs font-medium text-theme-accent-deep">自定义 CSS（仅作用于该小组件）</label>
+            <label class="block text-xs font-medium text-theme-accent-deep">附加 CSS 样式（可选，仅作用于该小组件）</label>
             <textarea
               v-model="widgetDraft.css"
-              rows="4"
+              rows="3"
               class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg p-2 font-mono text-xs text-theme-ink focus:outline-none"
             />
           </div>
@@ -1714,7 +1788,7 @@ function handleResetSplashSettings() {
             <div class="flex items-center justify-between gap-2">
               <div class="min-w-0">
                 <p class="text-xs font-medium text-theme-ink">去除外框边距</p>
-                <p class="text-[10px] text-theme-ink-muted">隐藏默认边框留白，贴合原生网格</p>
+                <p class="text-[10px] text-theme-ink-muted">透明底直显美化代码，贴合桌面</p>
               </div>
               <ElasticSwitch
                 :model-value="Boolean(widgetDraft.frameless)"
@@ -1740,15 +1814,16 @@ function handleResetSplashSettings() {
 
           <!-- Live Preview -->
           <div>
-            <p class="mb-1.5 text-[11px] font-medium text-theme-ink-muted">实时预览</p>
-            <div
-              class="mx-auto"
-              :class="widgetDraft.size === '4x2' ? 'h-[126px] w-full' : 'h-[126px] w-[156px]'"
-            >
-              <DesktopWidgetCard
-                :widget="widgetDraft"
-                scope-id="widget_editor_preview"
-              />
+            <p class="mb-1.5 text-[11px] font-medium text-theme-ink-muted">
+              实时预览（{{ widgetDraftSpan.w }}×{{ widgetDraftSpan.h }} · 可直接点按测试内部交互）
+            </p>
+            <div class="flex justify-center rounded-2xl border border-dashed border-theme-border/70 bg-theme-bg/60 p-2.5">
+              <div :style="widgetPreviewStyle">
+                <DesktopWidgetCard
+                  :widget="widgetDraft"
+                  scope-id="widget_editor_preview"
+                />
+              </div>
             </div>
           </div>
 
@@ -1792,8 +1867,8 @@ function handleResetSplashSettings() {
             >
               <div class="flex items-center gap-1.5">
                 <span class="text-sm font-semibold text-theme-ink truncate">{{ w.name }}</span>
-                <span class="shrink-0 text-[11px] text-theme-ink-muted">
-                  · {{ w.size === '4x2' ? '4×2 横条' : '2×2 小方格' }}
+                <span class="shrink-0 text-[11px] text-theme-ink-muted tabular-nums">
+                  · {{ parseWidgetSpan(w).w }}×{{ parseWidgetSpan(w).h }}
                 </span>
               </div>
               <p class="mt-0.5 text-xs text-theme-ink-muted truncate">

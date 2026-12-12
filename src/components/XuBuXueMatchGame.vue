@@ -284,7 +284,7 @@ const accuracyPercent = computed(() => {
 </script>
 
 <template>
-  <div class="flex flex-col gap-3">
+  <div class="flex min-h-full flex-col gap-3">
     <!-- Top Compact Status Bar -->
     <div class="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-theme-border bg-theme-surface px-3.5 py-2.5">
       <div class="flex items-center gap-2 text-xs text-theme-ink-muted tabular-nums">
@@ -388,7 +388,7 @@ const accuracyPercent = computed(() => {
     </div>
 
     <!-- Matching Board -->
-    <div v-else class="grid grid-cols-2 gap-2.5">
+    <div v-else class="grid flex-1 grid-cols-2 content-start gap-2.5">
       <!-- Left: Foreign Words -->
       <div class="space-y-2">
         <p class="px-1 text-[11px] font-medium text-theme-ink-muted">
@@ -470,7 +470,7 @@ const accuracyPercent = computed(() => {
     </div>
 
     <!-- Bottom Coin Indicator -->
-    <div class="flex items-center justify-center gap-1.5 pt-1 text-[11px] text-theme-ink-muted tabular-nums">
+    <div class="mt-auto flex items-center justify-center gap-1.5 pt-2 text-[11px] text-theme-ink-muted tabular-nums">
       <Coins :size="13" class="text-theme-accent-deep" />
       <span>当前美食店资金：{{ study.shopState.value.coins }} 金币</span>
     </div>

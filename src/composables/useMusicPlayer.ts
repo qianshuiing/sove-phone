@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import type { MusicPlayMode, MusicTrackItem } from '../types/models';
 import {
   deleteLocalAudioBlob,
@@ -8,6 +8,12 @@ import {
   saveLocalAudioBlob,
   stripAudioExtension,
 } from '../utils/musicAudioStorage';
+import {
+  enqueuePersistRaw,
+  idbReadAllEntries,
+  persistKeyValue,
+  pruneOversizedLocalStorageMirrors,
+} from '../utils/idbStorage';
 
 const STORAGE_KEYS = {
   tracks: 'mini_phone_music_tracks_v1',
@@ -15,6 +21,8 @@ const STORAGE_KEYS = {
   playMode: 'mini_phone_music_mode_v1',
   ballPos: 'mini_phone_music_ball_pos_v1',
 } as const;
+
+export const MUSIC_STORAGE_KEYS = Object.values(STORAGE_KEYS);
 
 export interface FloatingBallPosition {
   x: number;
@@ -31,12 +39,14 @@ function readJsonStorage<T>(key: string, fallback: T): T {
   }
 }
 
+let bootInitDone = false;
+let isHydratingFromIdb = false;
+const dirtyKeysDuringBoot = new Set<string>();
+
 function writeJsonStorage<T>(key: string, value: T) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors
-  }
+  if (isHydratingFromIdb) return;
+  if (bootInitDone) dirtyKeysDuringBoot.add(key);
+  persistKeyValue(key, value);
 }
 
 const tracks = ref<MusicTrackItem[]>(
@@ -65,6 +75,81 @@ watch(tracks, (val) => writeJsonStorage(STORAGE_KEYS.tracks, val), { deep: true 
 watch(currentTrackId, (val) => writeJsonStorage(STORAGE_KEYS.currentId, val));
 watch(playMode, (val) => writeJsonStorage(STORAGE_KEYS.playMode, val));
 watch(ballPosition, (val) => writeJsonStorage(STORAGE_KEYS.ballPos, val), { deep: true });
+bootInitDone = true;
+
+function safeParseMusicJson<T>(raw: string | undefined): T | undefined {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function hydrateMusicPlayerFromIdb(options?: { forceReload?: boolean }): Promise<void> {
+  const forceReload = options?.forceReload === true;
+  const entries = await idbReadAllEntries();
+
+  if (!forceReload) {
+    for (const key of MUSIC_STORAGE_KEYS) {
+      if (entries[key] === undefined) {
+        try {
+          const legacyRaw = window.localStorage.getItem(key);
+          if (legacyRaw) await enqueuePersistRaw(key, legacyRaw);
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  const canApply = (key: string) => forceReload || !dirtyKeysDuringBoot.has(key);
+
+  isHydratingFromIdb = true;
+  try {
+    if (canApply(STORAGE_KEYS.tracks)) {
+      const parsed = safeParseMusicJson<MusicTrackItem[]>(entries[STORAGE_KEYS.tracks]);
+      if (Array.isArray(parsed)) {
+        tracks.value = parsed.filter(
+          (item) => item && typeof item.id === 'string' && typeof item.title === 'string'
+        );
+      } else if (forceReload) {
+        tracks.value = [];
+      }
+    }
+    if (canApply(STORAGE_KEYS.currentId)) {
+      const parsed = safeParseMusicJson<string | null>(entries[STORAGE_KEYS.currentId]);
+      if (parsed !== undefined) {
+        currentTrackId.value = tracks.value.some((t) => t.id === parsed)
+          ? parsed
+          : tracks.value[0]?.id ?? null;
+      } else if (forceReload) {
+        currentTrackId.value = tracks.value[0]?.id ?? null;
+      }
+    }
+    if (canApply(STORAGE_KEYS.playMode)) {
+      const parsed = safeParseMusicJson<MusicPlayMode>(entries[STORAGE_KEYS.playMode]);
+      if (parsed === 'shuffle' || parsed === 'repeat_one' || parsed === 'sequence') {
+        playMode.value = parsed;
+      } else if (forceReload) {
+        playMode.value = 'sequence';
+      }
+    }
+    if (canApply(STORAGE_KEYS.ballPos)) {
+      const parsed = safeParseMusicJson<FloatingBallPosition | null>(entries[STORAGE_KEYS.ballPos]);
+      if (parsed !== undefined) ballPosition.value = parsed;
+      else if (forceReload) ballPosition.value = null;
+    }
+
+    await nextTick();
+  } finally {
+    isHydratingFromIdb = false;
+  }
+
+  pruneOversizedLocalStorageMirrors(MUSIC_STORAGE_KEYS);
+}
+
+void hydrateMusicPlayerFromIdb();
 
 const isPlaying = ref(false);
 const hasActiveSession = ref(false);

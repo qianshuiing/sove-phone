@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import type {
   BaizeExpressionKey,
   ShopGameState,
@@ -14,6 +14,12 @@ import {
   SHOP_MENU_CATALOG,
   SHOP_TIER_INFO,
 } from '../utils/xubuxueEngine';
+import {
+  enqueuePersistRaw,
+  idbReadAllEntries,
+  persistKeyValue,
+  pruneOversizedLocalStorageMirrors,
+} from '../utils/idbStorage';
 
 const STORAGE_KEYS = {
   language: 'mini_phone_xubuxue_lang_v1',
@@ -25,6 +31,8 @@ const STORAGE_KEYS = {
   baizePrefs: 'mini_phone_xubuxue_baize_v1',
   preferVoiceApi: 'mini_phone_xubuxue_prefer_voice_api_v1',
 } as const;
+
+export const XUBUXUE_STORAGE_KEYS = Object.values(STORAGE_KEYS);
 
 export interface BaizeSpritePrefs {
   visible: boolean;
@@ -43,12 +51,14 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+let bootInitDone = false;
+let isHydratingFromIdb = false;
+const dirtyKeysDuringBoot = new Set<string>();
+
 function writeStorage<T>(key: string, value: T) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
+  if (isHydratingFromIdb) return;
+  if (bootInitDone) dirtyKeysDuringBoot.add(key);
+  persistKeyValue(key, value);
 }
 
 const activeLanguage = ref<StudyLanguage>(
@@ -116,6 +126,106 @@ watch(wrongCounts, (v) => writeStorage(STORAGE_KEYS.wrongCounts, v), { deep: tru
 watch(shopState, (v) => writeStorage(STORAGE_KEYS.shopState, v), { deep: true });
 watch(baizePrefs, (v) => writeStorage(STORAGE_KEYS.baizePrefs, v), { deep: true });
 watch(preferVoiceApi, (v) => writeStorage(STORAGE_KEYS.preferVoiceApi, v));
+bootInitDone = true;
+
+function safeParseJson<T>(raw: string | undefined): T | undefined {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+export async function hydrateXuBuXueFromIdb(options?: { forceReload?: boolean }): Promise<void> {
+  const forceReload = options?.forceReload === true;
+  const entries = await idbReadAllEntries();
+
+  if (!forceReload) {
+    for (const key of XUBUXUE_STORAGE_KEYS) {
+      if (entries[key] === undefined) {
+        try {
+          const legacyRaw = window.localStorage.getItem(key);
+          if (legacyRaw) {
+            await enqueuePersistRaw(key, legacyRaw);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  const canApply = (key: string) => forceReload || !dirtyKeysDuringBoot.has(key);
+
+  isHydratingFromIdb = true;
+  try {
+    if (canApply(STORAGE_KEYS.language)) {
+      const parsed = safeParseJson<StudyLanguage>(entries[STORAGE_KEYS.language]);
+      if (parsed === 'ja' || parsed === 'en') {
+        activeLanguage.value = parsed;
+      } else if (forceReload) {
+        activeLanguage.value = 'en';
+      }
+    }
+    if (canApply(STORAGE_KEYS.selectedDeckByLang)) {
+      const parsed = safeParseJson<Record<StudyLanguage, string>>(entries[STORAGE_KEYS.selectedDeckByLang]);
+      if (parsed && typeof parsed === 'object') {
+        selectedDeckByLang.value = { en: parsed.en || 'all', ja: parsed.ja || 'all' };
+      } else if (forceReload) {
+        selectedDeckByLang.value = { en: 'all', ja: 'all' };
+      }
+    }
+    if (canApply(STORAGE_KEYS.customDecks)) {
+      const parsed = safeParseJson<StudyWordDeck[]>(entries[STORAGE_KEYS.customDecks]);
+      if (Array.isArray(parsed)) customDecks.value = parsed;
+      else if (forceReload) customDecks.value = [];
+    }
+    if (canApply(STORAGE_KEYS.customWords)) {
+      const parsed = safeParseJson<StudyWordEntry[]>(entries[STORAGE_KEYS.customWords]);
+      if (Array.isArray(parsed)) customWords.value = parsed;
+      else if (forceReload) customWords.value = [];
+    }
+    if (canApply(STORAGE_KEYS.wrongCounts)) {
+      const parsed = safeParseJson<Record<string, number>>(entries[STORAGE_KEYS.wrongCounts]);
+      if (parsed && typeof parsed === 'object') wrongCounts.value = parsed;
+      else if (forceReload) wrongCounts.value = {};
+    }
+    if (canApply(STORAGE_KEYS.shopState)) {
+      const parsed = safeParseJson<Partial<ShopGameState>>(entries[STORAGE_KEYS.shopState]);
+      if (parsed && typeof parsed === 'object') {
+        shopState.value = { ...DEFAULT_SHOP_STATE, ...parsed };
+      } else if (forceReload) {
+        shopState.value = { ...DEFAULT_SHOP_STATE };
+      }
+    }
+    if (canApply(STORAGE_KEYS.baizePrefs)) {
+      const parsed = safeParseJson<Partial<BaizeSpritePrefs>>(entries[STORAGE_KEYS.baizePrefs]);
+      if (parsed && typeof parsed === 'object') {
+        baizePrefs.value = {
+          ...DEFAULT_BAIZE_PREFS,
+          ...parsed,
+          customByExpr: { ...(parsed.customByExpr ?? {}) },
+        };
+      } else if (forceReload) {
+        baizePrefs.value = { ...DEFAULT_BAIZE_PREFS, customByExpr: {} };
+      }
+    }
+    if (canApply(STORAGE_KEYS.preferVoiceApi)) {
+      const parsed = safeParseJson<boolean>(entries[STORAGE_KEYS.preferVoiceApi]);
+      if (typeof parsed === 'boolean') preferVoiceApi.value = parsed;
+      else if (forceReload) preferVoiceApi.value = false;
+    }
+
+    await nextTick();
+  } finally {
+    isHydratingFromIdb = false;
+  }
+
+  pruneOversizedLocalStorageMirrors(XUBUXUE_STORAGE_KEYS);
+}
+
+void hydrateXuBuXueFromIdb();
 
 // Ephemeral reactive companion state during active session
 const baizeExpression = ref<BaizeExpressionKey>('idle');

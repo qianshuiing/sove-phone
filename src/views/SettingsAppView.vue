@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock,
+  Database,
   Download,
   Image as ImageIcon,
   Layers,
@@ -15,6 +16,7 @@ import {
   Mic,
   Plus,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   Upload,
 } from 'lucide-vue-next';
@@ -49,6 +51,20 @@ const emit = defineEmits<{
 }>();
 
 const {
+  storageMetrics,
+  refreshStorageMetrics,
+  ensurePersistentStoragePermission,
+  exportFullDeviceBackup,
+  importFullDeviceBackup,
+  cleanupStorageMirrors,
+  characters,
+  singleChats,
+  storyChats,
+  groupChats,
+  memoryArchives,
+  stickers,
+  globalThemes,
+  chatThemes,
   aiSettings,
   chatApiProfiles,
   activeChatApiId,
@@ -79,7 +95,8 @@ type SettingsSection =
   | 'image_api'
   | 'voice_api'
   | 'presets'
-  | 'time';
+  | 'time'
+  | 'backup';
 const activeSection = ref<SettingsSection>('home');
 
 // Time Management live state
@@ -205,6 +222,39 @@ function switchPresetModeTab(mode: PresetMode) {
   }
 }
 
+// Backup & Storage state
+const isExportingBackup = ref(false);
+const isImportingBackup = ref(false);
+const backupNotice = ref<{ ok: boolean; text: string } | null>(null);
+const backupFileInput = ref<HTMLInputElement | null>(null);
+
+const dataInventory = computed(() => {
+  const singleCount = Object.values(singleChats.value).reduce((sum, list) => sum + list.length, 0);
+  const storyCount = Object.values(storyChats.value).reduce((sum, list) => sum + list.length, 0);
+  const groupCount = groupChats.value.reduce((sum, g) => sum + g.messages.length, 0);
+  const archiveCount = Object.values(memoryArchives.value).reduce((sum, list) => sum + list.length, 0);
+  return {
+    characters: characters.value.length,
+    messages: singleCount + storyCount + groupCount,
+    archives: archiveCount,
+    assets: stickers.value.length + globalThemes.value.length + chatThemes.value.length,
+  };
+});
+
+function formatBytesLabel(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 MB';
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1024) return `${(mb / 1024).toFixed(2)} GB`;
+  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+const storagePercent = computed(() => {
+  const { usageBytes, quotaBytes } = storageMetrics.value;
+  if (!quotaBytes || quotaBytes <= 0) return 0;
+  return Math.min(100, Math.max(0.5, Number(((usageBytes / quotaBytes) * 100).toFixed(1))));
+});
+
 function openSection(section: SettingsSection) {
   activeSection.value = section;
   chatApiNotice.value = null;
@@ -213,6 +263,7 @@ function openSection(section: SettingsSection) {
   voiceTestNotice.value = null;
   presetNotice.value = null;
   timeNotice.value = null;
+  backupNotice.value = null;
   if (section === 'chat_api') {
     editingProfileId.value = activeChatApiId.value || chatApiProfiles.value[0]?.id || '';
   } else if (section === 'presets') {
@@ -223,6 +274,8 @@ function openSection(section: SettingsSection) {
       Date.now()
     );
     virtualDatetimeInput.value = toDatetimeLocalInput(currentVirtual.getTime());
+  } else if (section === 'backup') {
+    void refreshStorageMetrics();
   }
 }
 
@@ -586,6 +639,97 @@ function handleImportPresetFile(event: Event) {
   reader.readAsText(file, 'utf-8');
   input.value = '';
 }
+
+async function handleExportFullBackup() {
+  if (isExportingBackup.value) return;
+  isExportingBackup.value = true;
+  backupNotice.value = null;
+  try {
+    const { jsonText, stats } = await exportFullDeviceBackup();
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, '0');
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}`;
+    const blob = new Blob([jsonText], { type: 'application/json;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `mini-phone-backup-${stamp}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1200);
+    await refreshStorageMetrics();
+    backupNotice.value = {
+      ok: true,
+      text: `已导出整机备份（${stats.characterCount} 个角色 · ${stats.messageCount} 条对话 · ${stats.archiveCount} 份记忆存档）`,
+    };
+  } catch (err) {
+    backupNotice.value = {
+      ok: false,
+      text: err instanceof Error ? err.message : '导出整机备份失败',
+    };
+  } finally {
+    isExportingBackup.value = false;
+  }
+}
+
+function triggerImportBackupPicker() {
+  backupFileInput.value?.click();
+}
+
+function handleImportFullBackupFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file) return;
+
+  isImportingBackup.value = true;
+  backupNotice.value = null;
+  const reader = new FileReader();
+  reader.onload = async () => {
+    try {
+      const text = typeof reader.result === 'string' ? reader.result : '';
+      const res = await importFullDeviceBackup(text);
+      if (!res.ok) {
+        backupNotice.value = { ok: false, text: res.error || '整机恢复失败' };
+        return;
+      }
+      backupNotice.value = {
+        ok: true,
+        text: `已恢复整机数据（共 ${res.restoredKeys} 项配置与记录），聊天、记忆库与主题已同步！`,
+      };
+    } catch {
+      backupNotice.value = { ok: false, text: '备份文件读取失败' };
+    } finally {
+      isImportingBackup.value = false;
+    }
+  };
+  reader.onerror = () => {
+    isImportingBackup.value = false;
+    backupNotice.value = { ok: false, text: '无法读取所选文件' };
+  };
+  reader.readAsText(file, 'utf-8');
+}
+
+async function handleRequestPersistentStorage() {
+  const granted = await ensurePersistentStoragePermission();
+  await refreshStorageMetrics();
+  backupNotice.value = granted
+    ? { ok: true, text: '已开启浏览器持久化存储保护，常规情况下不会自动清理数据。' }
+    : {
+        ok: false,
+        text: '浏览器未授予持久存储标志（仍会保留在本地 IndexedDB 中，建议定期导出 JSON 备份）。',
+      };
+}
+
+async function handleCleanupMirrors() {
+  const { freedBytes } = await cleanupStorageMirrors();
+  backupNotice.value = {
+    ok: true,
+    text:
+      freedBytes > 0
+        ? `已清理 ${formatBytesLabel(freedBytes)} 旧兼容缓存，所有记录仍完整保留在本地 IndexedDB 中。`
+        : '本地缓存结构很健康，无需额外清理。',
+  };
+}
 </script>
 
 <template>
@@ -715,6 +859,24 @@ function handleImportPresetFile(event: Event) {
             <h2 class="text-sm font-semibold text-theme-ink">时间管理</h2>
             <p class="mt-0.5 text-xs text-theme-ink-muted truncate tabular-nums">
               {{ timeSettings.mode === 'virtual' ? '虚拟时间' : '现实时间' }} · {{ formatClockHHmm(activeDisplayDate) }}
+            </p>
+          </div>
+          <ChevronRight :size="18" class="shrink-0 text-theme-ink-muted" />
+        </button>
+
+        <!-- 6. 数据备份与存储 -->
+        <button
+          type="button"
+          class="flex min-h-[72px] w-full items-center gap-3.5 rounded-3xl border border-theme-border bg-theme-surface p-4 text-left shadow-[0_4px_14px_rgba(46,58,70,0.05)] transition-colors hover:bg-theme-tint-hover active:scale-[0.99]"
+          @click="openSection('backup')"
+        >
+          <div class="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-theme-border bg-theme-tint text-theme-accent-deep">
+            <Database :size="20" :stroke-width="1.9" />
+          </div>
+          <div class="min-w-0 flex-1">
+            <h2 class="text-sm font-semibold text-theme-ink">数据备份与存储</h2>
+            <p class="mt-0.5 text-xs text-theme-ink-muted truncate tabular-nums">
+              {{ storageMetrics.backend === 'indexeddb' ? '本地大容量数据库' : '兼容存储' }} · {{ dataInventory.messages }} 条消息 / {{ dataInventory.archives }} 份记忆
             </p>
           </div>
           <ChevronRight :size="18" class="shrink-0 text-theme-ink-muted" />
@@ -1935,6 +2097,165 @@ function handleImportPresetFile(event: Event) {
             "
           >
             {{ memoryApiNotice.text }}
+          </p>
+        </div>
+      </div>
+    </template>
+
+    <!-- ========================================== -->
+    <!-- LEVEL 2G: 数据备份与存储（IndexedDB + 整机导入导出） -->
+    <!-- ========================================== -->
+    <template v-else-if="activeSection === 'backup'">
+      <div class="flex h-11 shrink-0 items-center justify-between border-b border-theme-border px-3 sm:px-4">
+        <button
+          type="button"
+          class="flex min-h-[44px] min-w-[44px] items-center gap-1 rounded-xl px-2 text-sm font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+          @click="activeSection = 'home'"
+        >
+          <ChevronLeft :size="18" />
+          <span class="whitespace-nowrap shrink-0">返回</span>
+        </button>
+
+        <h1 class="text-base font-semibold text-theme-ink truncate">数据备份与存储</h1>
+
+        <button
+          type="button"
+          aria-label="刷新存储统计"
+          class="flex min-h-[44px] min-w-[44px] items-center justify-center rounded-xl text-theme-accent-deep hover:bg-theme-tint-hover"
+          @click="refreshStorageMetrics()"
+        >
+          <RefreshCw :size="16" />
+        </button>
+      </div>
+
+      <div class="flex-1 space-y-4 overflow-y-auto overscroll-contain px-4 py-4">
+        <!-- Storage Quota Card -->
+        <div class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4">
+          <div class="flex items-center justify-between gap-2">
+            <div class="flex items-center gap-2">
+              <Database :size="17" class="text-theme-accent-deep" />
+              <h2 class="text-sm font-semibold text-theme-ink">本地大容量数据库状态</h2>
+            </div>
+            <span
+              class="rounded-lg px-2 py-0.5 text-[11px] font-medium"
+              :class="
+                storageMetrics.backend === 'indexeddb'
+                  ? 'bg-theme-tint text-theme-accent-deep'
+                  : 'bg-[#F7ECEA] text-[#8C453E]'
+              "
+            >
+              {{ storageMetrics.backend === 'indexeddb' ? 'IndexedDB 已启用' : '仅兼容缓存' }}
+            </span>
+          </div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between text-xs text-theme-ink-muted tabular-nums">
+              <span>已使用空间</span>
+              <span>
+                {{ formatBytesLabel(storageMetrics.usageBytes) }}
+                <template v-if="storageMetrics.quotaBytes > 0">
+                  / {{ formatBytesLabel(storageMetrics.quotaBytes) }}
+                </template>
+              </span>
+            </div>
+            <div class="h-2 w-full overflow-hidden rounded-full bg-theme-surface-muted">
+              <div
+                class="h-full rounded-full bg-theme-accent transition-all duration-300"
+                :style="{ width: `${storagePercent}%` }"
+              />
+            </div>
+          </div>
+
+          <div class="grid grid-cols-2 gap-2 pt-1 text-center">
+            <div class="rounded-2xl border border-theme-border bg-theme-bg p-2.5">
+              <p class="text-base font-bold text-theme-ink tabular-nums">{{ dataInventory.messages }}</p>
+              <p class="text-[11px] text-theme-ink-muted">单聊 / 剧情 / 群聊消息</p>
+            </div>
+            <div class="rounded-2xl border border-theme-border bg-theme-bg p-2.5">
+              <p class="text-base font-bold text-theme-ink tabular-nums">{{ dataInventory.archives }}</p>
+              <p class="text-[11px] text-theme-ink-muted">记忆库存档</p>
+            </div>
+            <div class="rounded-2xl border border-theme-border bg-theme-bg p-2.5">
+              <p class="text-base font-bold text-theme-ink tabular-nums">{{ dataInventory.characters }}</p>
+              <p class="text-[11px] text-theme-ink-muted">已建角色卡</p>
+            </div>
+            <div class="rounded-2xl border border-theme-border bg-theme-bg p-2.5">
+              <p class="text-base font-bold text-theme-ink tabular-nums">{{ dataInventory.assets }}</p>
+              <p class="text-[11px] text-theme-ink-muted">主题与表情包资源</p>
+            </div>
+          </div>
+
+          <div class="flex items-center justify-between gap-2 rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft/70 px-3 py-2">
+            <div class="flex items-center gap-1.5 text-xs text-theme-ink-muted">
+              <ShieldCheck :size="15" :class="storageMetrics.persistent ? 'text-[#4C6854]' : 'text-theme-ink-muted'" />
+              <span>{{ storageMetrics.persistent ? '持久化保护已开启' : '未锁定持久存储保护' }}</span>
+            </div>
+            <button
+              v-if="!storageMetrics.persistent"
+              type="button"
+              class="rounded-lg bg-theme-tint px-2.5 py-1 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="handleRequestPersistentStorage"
+            >
+              申请保护
+            </button>
+          </div>
+        </div>
+
+        <!-- Full Device Backup Export / Import -->
+        <div class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4">
+          <h2 class="text-sm font-semibold text-theme-ink">整机数据导出与恢复</h2>
+          <p class="text-xs leading-relaxed text-theme-ink-muted">
+            将聊天记录、剧情、记忆库、角色卡、面具、世界书、API 配置、主题与学不学词库打包为一个本地 JSON 文件，方便换设备迁移或定期留档。
+          </p>
+
+          <div class="grid grid-cols-2 gap-2.5 pt-1">
+            <button
+              type="button"
+              :disabled="isExportingBackup"
+              class="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl bg-theme-accent px-3 text-xs font-medium text-theme-on-accent transition-opacity hover:opacity-95 disabled:opacity-50"
+              @click="handleExportFullBackup"
+            >
+              <Download :size="15" />
+              <span>{{ isExportingBackup ? '打包中...' : '导出整机备份' }}</span>
+            </button>
+
+            <button
+              type="button"
+              :disabled="isImportingBackup"
+              class="flex min-h-[44px] items-center justify-center gap-1.5 rounded-2xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover disabled:opacity-50"
+              @click="triggerImportBackupPicker"
+            >
+              <Upload :size="15" />
+              <span>{{ isImportingBackup ? '恢复中...' : '导入整机恢复' }}</span>
+            </button>
+          </div>
+
+          <input
+            ref="backupFileInput"
+            type="file"
+            accept=".json,application/json"
+            class="hidden"
+            @change="handleImportFullBackupFile"
+          />
+
+          <button
+            type="button"
+            class="flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-xl border border-dashed border-theme-border text-xs font-medium text-theme-ink-muted hover:bg-theme-tint-hover hover:text-theme-ink"
+            @click="handleCleanupMirrors"
+          >
+            清理旧兼容缓存（不删正式数据）
+          </button>
+
+          <p
+            v-if="backupNotice"
+            class="rounded-xl px-3 py-2 text-xs leading-relaxed"
+            :class="
+              backupNotice.ok
+                ? 'bg-theme-tint text-theme-accent-deep'
+                : 'bg-[#F7ECEA] text-[#8C453E]'
+            "
+          >
+            {{ backupNotice.text }}
           </p>
         </div>
       </div>

@@ -197,7 +197,7 @@ async function handleImportWorldBookFile(event: Event) {
     importError.value = '';
   } catch (err) {
     importError.value =
-      err instanceof Error ? err.message : '世界书导入失败，请检查 JSON / PNG 文件格式';
+      err instanceof Error ? err.message : '世界书导入失败，请检查 JSON / TXT / PNG 文件格式';
   }
 }
 
@@ -310,7 +310,7 @@ function positionLabel(pos: WorldBookEntry['position']): string {
     <input
       ref="importInputRef"
       type="file"
-      accept=".json,.png,application/json,image/png"
+      accept=".json,.png,.txt,application/json,image/png,text/plain"
       class="hidden"
       @change="handleImportWorldBookFile"
     />

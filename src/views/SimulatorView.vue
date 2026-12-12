@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ref, watch } from 'vue';
+import { nextTick, onMounted, ref, watch } from 'vue';
 import {
   ChevronLeft,
   Download,
@@ -22,6 +22,12 @@ import {
   importSimulatorCardFile,
 } from '../utils/characterCardIO';
 import type { StRegexScript } from '../types/models';
+import {
+  enqueuePersistRaw,
+  idbReadAllEntries,
+  persistKeyValue,
+  pruneOversizedLocalStorageMirrors,
+} from '../utils/idbStorage';
 
 type AddModalStep = 'menu' | 'import';
 
@@ -38,12 +44,13 @@ function readSimulatorStorage<T>(key: string, fallback: T): T {
   }
 }
 
+let isHydratingSimulator = false;
+const dirtySimulatorKeys = new Set<string>();
+
 function writeSimulatorStorage<T>(key: string, value: T): void {
-  try {
-    localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota overflow gracefully
-  }
+  if (isHydratingSimulator) return;
+  dirtySimulatorKeys.add(key);
+  persistKeyValue(key, value);
 }
 
 const ownedCards = ref<SimulatorWorldData[]>(
@@ -68,6 +75,44 @@ watch(
   },
   { deep: true }
 );
+
+onMounted(async () => {
+  const entries = await idbReadAllEntries();
+  for (const key of [SIMULATOR_WORLDS_KEY, SIMULATOR_BRANCHES_KEY]) {
+    if (entries[key] === undefined) {
+      try {
+        const legacy = localStorage.getItem(key);
+        if (legacy) await enqueuePersistRaw(key, legacy);
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  isHydratingSimulator = true;
+  try {
+    if (!dirtySimulatorKeys.has(SIMULATOR_WORLDS_KEY) && entries[SIMULATOR_WORLDS_KEY]) {
+      try {
+        const parsed = JSON.parse(entries[SIMULATOR_WORLDS_KEY]) as SimulatorWorldData[];
+        if (Array.isArray(parsed)) ownedCards.value = parsed;
+      } catch {
+        // ignore
+      }
+    }
+    if (!dirtySimulatorKeys.has(SIMULATOR_BRANCHES_KEY) && entries[SIMULATOR_BRANCHES_KEY]) {
+      try {
+        const parsed = JSON.parse(entries[SIMULATOR_BRANCHES_KEY]) as Record<string, SimulatorSaveBranch[]>;
+        if (parsed && typeof parsed === 'object') branchesByWorld.value = parsed;
+      } catch {
+        // ignore
+      }
+    }
+    await nextTick();
+  } finally {
+    isHydratingSimulator = false;
+  }
+  pruneOversizedLocalStorageMirrors([SIMULATOR_WORLDS_KEY, SIMULATOR_BRANCHES_KEY]);
+});
 
 const showAddModal = ref(false);
 const modalStep = ref<AddModalStep>('menu');

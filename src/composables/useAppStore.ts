@@ -1,4 +1,4 @@
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, ref, watch } from 'vue';
 import type {
   AiSummarySettings,
   CharacterProfile,
@@ -90,7 +90,20 @@ import {
   BUILTIN_MUSIC_PLAYER_TOOL_ID,
   createDefaultMusicPlayerTool,
 } from '../utils/toolboxEngine';
-import { useMusicPlayer } from './useMusicPlayer';
+import { hydrateMusicPlayerFromIdb, MUSIC_STORAGE_KEYS, useMusicPlayer } from './useMusicPlayer';
+import { hydrateXuBuXueFromIdb, XUBUXUE_STORAGE_KEYS } from './useXuBuXueStore';
+import {
+  dismissStorageAlert,
+  enqueuePersistRaw,
+  ensurePersistentStoragePermission,
+  flushAllPendingWrites,
+  idbReadAllEntries,
+  persistKeyValue,
+  pruneOversizedLocalStorageMirrors,
+  refreshStorageMetrics,
+  storageAlert,
+  storageMetrics,
+} from '../utils/idbStorage';
 
 const STORAGE_KEYS = {
   worldBooks: 'mini_phone_world_books_v1',
@@ -158,12 +171,14 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+let bootInitDone = false;
+let isHydratingFromIdb = false;
+const dirtyKeysDuringBoot = new Set<string>();
+
 function writeStorage<T>(key: string, value: T) {
-  try {
-    window.localStorage.setItem(key, JSON.stringify(value));
-  } catch {
-    // Ignore storage quota errors gracefully
-  }
+  if (isHydratingFromIdb) return;
+  if (bootInitDone) dirtyKeysDuringBoot.add(key);
+  persistKeyValue(key, value);
 }
 
 export function createId(prefix: string): string {
@@ -566,13 +581,39 @@ const ALL_HOME_APPS: HomeAppId[] = [
   'xubuxue',
 ];
 
+export function parseWidgetSpan(
+  widget?: Partial<CustomWidgetTemplate> | null
+): { w: number; h: number } {
+  if (!widget) return { w: 2, h: 2 };
+  if (
+    typeof widget.spanCols === 'number' &&
+    typeof widget.spanRows === 'number' &&
+    Number.isFinite(widget.spanCols) &&
+    Number.isFinite(widget.spanRows)
+  ) {
+    return {
+      w: Math.max(1, Math.min(DESKTOP_COLS, Math.round(widget.spanCols))),
+      h: Math.max(1, Math.min(DESKTOP_ROWS, Math.round(widget.spanRows))),
+    };
+  }
+  const raw = String(widget.size || '2x2').trim().toLowerCase();
+  const match = raw.match(/^(\d+)\s*[x×*]\s*(\d+)$/);
+  if (match) {
+    return {
+      w: Math.max(1, Math.min(DESKTOP_COLS, Number.parseInt(match[1], 10))),
+      h: Math.max(1, Math.min(DESKTOP_ROWS, Number.parseInt(match[2], 10))),
+    };
+  }
+  return { w: 2, h: 2 };
+}
+
 export function getDesktopItemSpan(
   item: DesktopItemRef,
   widgets: CustomWidgetTemplate[] = customWidgets.value
 ): { w: number; h: number } {
   if (item.kind === 'app' || item.kind === 'tool') return { w: 1, h: 1 };
   const tpl = widgets.find((w) => w.id === item.widgetId);
-  return tpl?.size === '4x2' ? { w: 4, h: 2 } : { w: 2, h: 2 };
+  return parseWidgetSpan(tpl);
 }
 
 interface GridRect {
@@ -1170,6 +1211,450 @@ watch(momentsPosts, (val) => writeStorage(STORAGE_KEYS.momentsPosts, val), { dee
 watch(momentsActivityMeta, (val) => writeStorage(STORAGE_KEYS.momentsActivityMeta, val), {
   deep: true,
 });
+bootInitDone = true;
+
+function parseJsonSafe<T>(raw: string | undefined): T | undefined {
+  if (!raw) return undefined;
+  try {
+    return JSON.parse(raw) as T;
+  } catch {
+    return undefined;
+  }
+}
+
+function normalizeWorldBooksList(raw: Array<WorldBook & { scope?: string }>): WorldBook[] {
+  return raw.map((book) => ({
+    id: book.id,
+    name: book.name,
+    description: book.description,
+    isGlobal: Boolean(book.isGlobal || book.scope === 'global'),
+    tags: Array.isArray(book.tags) ? book.tags : [],
+    entries: Array.isArray(book.entries) ? book.entries : [],
+    updatedAt: book.updatedAt ?? Date.now(),
+  }));
+}
+
+function normalizeCharactersList(raw: Array<Partial<CharacterProfile>>): CharacterProfile[] {
+  return raw.map((char) => {
+    const spec = char.card?.spec === 'chara_card_v2' ? 'chara_card_v2' : 'chara_card_v3';
+    return {
+      id: char.id || createId('char'),
+      avatar: char.avatar || '',
+      avatarSource: char.avatarSource === 'url' ? 'url' : 'local',
+      name: char.name || '',
+      age: char.age || '',
+      gender: char.gender || '',
+      appearance: char.appearance || '',
+      relationToUser: char.relationToUser || '',
+      personality: char.personality || '',
+      persona: char.persona || '',
+      background: char.background || '',
+      worldBookIds: Array.isArray(char.worldBookIds) ? char.worldBookIds : [],
+      card: char.card ?? {
+        spec,
+        spec_version: spec === 'chara_card_v3' ? '3.0' : '2.0',
+        data: {
+          name: char.name || '',
+          description: char.persona || '',
+          personality: char.personality || '',
+          scenario: '',
+          first_mes: '',
+          mes_example: '',
+          creator_notes: '',
+          system_prompt: '',
+          post_history_instructions: '',
+          alternate_greetings: [],
+          tags: [],
+          creator: '',
+          character_version: '1.0',
+          extensions: {},
+          nickname: '',
+          assets: [],
+          group_greetings: [],
+          creator_notes_multilingual: {},
+        },
+      },
+      updatedAt: char.updatedAt ?? Date.now(),
+    };
+  });
+}
+
+function normalizeGlobalThemesList(saved: GlobalThemePreset[]): GlobalThemePreset[] {
+  const byId = new Map<string, GlobalThemePreset>();
+  for (const item of saved) {
+    const builtin = BUILTIN_GLOBAL_THEMES.find((b) => b.id === item.id);
+    byId.set(item.id, {
+      ...item,
+      palette: item.palette ?? builtin?.palette,
+    });
+  }
+  const merged: GlobalThemePreset[] = [];
+  for (const builtin of BUILTIN_GLOBAL_THEMES) {
+    const existing = byId.get(builtin.id);
+    if (existing) {
+      merged.push(existing);
+      byId.delete(builtin.id);
+    } else {
+      merged.push({ ...builtin });
+    }
+  }
+  for (const custom of byId.values()) {
+    merged.unshift(custom);
+  }
+  return merged.length > 0 ? merged : [...BUILTIN_GLOBAL_THEMES];
+}
+
+export async function hydrateAppStoreFromIdb(options?: { forceReload?: boolean }): Promise<void> {
+  const forceReload = options?.forceReload === true;
+  const entries = await idbReadAllEntries();
+  const allAppKeys = Object.values(STORAGE_KEYS);
+
+  if (!forceReload) {
+    for (const key of allAppKeys) {
+      if (entries[key] === undefined) {
+        try {
+          const legacyRaw = window.localStorage.getItem(key);
+          if (legacyRaw !== null) {
+            await enqueuePersistRaw(key, legacyRaw);
+          }
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }
+
+  const canApply = (key: string) => forceReload || !dirtyKeysDuringBoot.has(key);
+
+  isHydratingFromIdb = true;
+  try {
+    if (canApply(STORAGE_KEYS.worldBooks)) {
+      const parsed = parseJsonSafe<Array<WorldBook & { scope?: string }>>(entries[STORAGE_KEYS.worldBooks]);
+      if (Array.isArray(parsed)) worldBooks.value = normalizeWorldBooksList(parsed);
+      else if (forceReload) worldBooks.value = [];
+    }
+    if (canApply(STORAGE_KEYS.characters)) {
+      const parsed = parseJsonSafe<Array<Partial<CharacterProfile>>>(entries[STORAGE_KEYS.characters]);
+      if (Array.isArray(parsed)) characters.value = normalizeCharactersList(parsed);
+      else if (forceReload) characters.value = [];
+    }
+    if (canApply(STORAGE_KEYS.singleChats)) {
+      const parsed = parseJsonSafe<Record<string, ChatMessage[]>>(entries[STORAGE_KEYS.singleChats]);
+      if (parsed && typeof parsed === 'object') singleChats.value = parsed;
+      else if (forceReload) singleChats.value = {};
+    }
+    if (canApply(STORAGE_KEYS.groupChats)) {
+      const parsed = parseJsonSafe<GroupChat[]>(entries[STORAGE_KEYS.groupChats]);
+      if (Array.isArray(parsed)) groupChats.value = parsed;
+      else if (forceReload) groupChats.value = [];
+    }
+    if (canApply(STORAGE_KEYS.storyChats)) {
+      const parsed = parseJsonSafe<Record<string, ChatMessage[]>>(entries[STORAGE_KEYS.storyChats]);
+      if (parsed && typeof parsed === 'object') storyChats.value = parsed;
+      else if (forceReload) storyChats.value = {};
+    }
+    if (canApply(STORAGE_KEYS.storyThemes)) {
+      const parsed = parseJsonSafe<Record<string, StoryUiThemeId>>(entries[STORAGE_KEYS.storyThemes]);
+      if (parsed && typeof parsed === 'object') storyThemeByChar.value = parsed;
+      else if (forceReload) storyThemeByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.storyRoomSettings)) {
+      const parsed = parseJsonSafe<Record<string, StoryRoomSettings>>(entries[STORAGE_KEYS.storyRoomSettings]);
+      if (parsed && typeof parsed === 'object') storyRoomSettingsByChar.value = parsed;
+      else if (forceReload) storyRoomSettingsByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.memoryArchives)) {
+      const parsed = parseJsonSafe<Record<string, MemoryArchive[]>>(entries[STORAGE_KEYS.memoryArchives]);
+      if (parsed && typeof parsed === 'object') memoryArchives.value = parsed;
+      else if (forceReload) memoryArchives.value = {};
+    }
+    if (canApply(STORAGE_KEYS.activeArchives)) {
+      const parsed = parseJsonSafe<Record<string, string>>(entries[STORAGE_KEYS.activeArchives]);
+      if (parsed && typeof parsed === 'object') activeArchiveByChar.value = parsed;
+      else if (forceReload) activeArchiveByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.aiSettings)) {
+      const parsed = parseJsonSafe<AiSummarySettings>(entries[STORAGE_KEYS.aiSettings]);
+      if (parsed && typeof parsed === 'object') {
+        aiSettings.value = {
+          ...parsed,
+          protocol: parsed.protocol ?? 'auto',
+          useProxy: parsed.useProxy ?? 'auto',
+        };
+      }
+    }
+    if (canApply(STORAGE_KEYS.chatApiProfiles)) {
+      const parsed = parseJsonSafe<ChatApiProfile[]>(entries[STORAGE_KEYS.chatApiProfiles]);
+      if (Array.isArray(parsed) && parsed.length > 0) {
+        chatApiProfiles.value = parsed.map((p) => ({
+          ...p,
+          protocol: p.protocol ?? 'auto',
+          useStream: p.useStream ?? true,
+          useProxy: p.useProxy ?? 'auto',
+          autoCompatRetry: p.autoCompatRetry ?? true,
+        }));
+      }
+    }
+    if (canApply(STORAGE_KEYS.activeChatApiId)) {
+      const parsed = parseJsonSafe<string>(entries[STORAGE_KEYS.activeChatApiId]);
+      if (typeof parsed === 'string' && parsed) activeChatApiId.value = parsed;
+    }
+    if (canApply(STORAGE_KEYS.imageApiSettings)) {
+      const parsed = parseJsonSafe<ImageApiSettings>(entries[STORAGE_KEYS.imageApiSettings]);
+      if (parsed && typeof parsed === 'object') {
+        imageApiSettings.value = {
+          ...parsed,
+          provider: parsed.provider || 'auto',
+          useProxy: parsed.useProxy ?? 'auto',
+          availableModels: Array.isArray(parsed.availableModels) ? parsed.availableModels : [],
+        };
+      }
+    }
+    if (canApply(STORAGE_KEYS.voiceApiSettings)) {
+      const parsed = parseJsonSafe<VoiceApiSettings>(entries[STORAGE_KEYS.voiceApiSettings]);
+      if (parsed && typeof parsed === 'object') voiceApiSettings.value = parsed;
+    }
+    if (canApply(STORAGE_KEYS.presets)) {
+      const parsed = parseJsonSafe<ChatPreset[]>(entries[STORAGE_KEYS.presets]);
+      if (Array.isArray(parsed)) {
+        const mapped: ChatPreset[] = parsed.map((p) => ({
+          ...p,
+          mode: (p.mode === 'story' ? 'story' : 'chat') as PresetMode,
+        }));
+        if (!mapped.some((p) => p.mode === 'chat')) mapped.unshift(createDefaultPreset());
+        if (!mapped.some((p) => p.mode === 'story')) mapped.push(createDefaultStoryPreset());
+        presets.value = mapped;
+      }
+    }
+    if (canApply(STORAGE_KEYS.activePresetId)) {
+      const parsed = parseJsonSafe<string>(entries[STORAGE_KEYS.activePresetId]);
+      if (typeof parsed === 'string' && chatPresets.value.some((p) => p.id === parsed)) {
+        activePresetId.value = parsed;
+      }
+    }
+    if (canApply(STORAGE_KEYS.activeStoryPresetId)) {
+      const parsed = parseJsonSafe<string>(entries[STORAGE_KEYS.activeStoryPresetId]);
+      if (typeof parsed === 'string' && storyPresets.value.some((p) => p.id === parsed)) {
+        activeStoryPresetId.value = parsed;
+      }
+    }
+    if (canApply(STORAGE_KEYS.stickers)) {
+      const parsed = parseJsonSafe<StickerItem[]>(entries[STORAGE_KEYS.stickers]);
+      if (Array.isArray(parsed) && parsed.length > 0) stickers.value = parsed;
+      else if (forceReload) stickers.value = [...DEFAULT_STICKERS];
+    }
+    if (canApply(STORAGE_KEYS.globalThemes)) {
+      const parsed = parseJsonSafe<GlobalThemePreset[]>(entries[STORAGE_KEYS.globalThemes]);
+      if (Array.isArray(parsed)) globalThemes.value = normalizeGlobalThemesList(parsed);
+      else if (forceReload) globalThemes.value = [...BUILTIN_GLOBAL_THEMES];
+    }
+    if (canApply(STORAGE_KEYS.activeGlobalThemeId)) {
+      const parsed = parseJsonSafe<string>(entries[STORAGE_KEYS.activeGlobalThemeId]);
+      if (typeof parsed === 'string' && globalThemes.value.some((t) => t.id === parsed)) {
+        activeGlobalThemeId.value = parsed;
+      }
+    }
+    if (canApply(STORAGE_KEYS.chatThemes)) {
+      const parsed = parseJsonSafe<ChatThemePreset[]>(entries[STORAGE_KEYS.chatThemes]);
+      if (Array.isArray(parsed) && parsed.length > 0) chatThemes.value = parsed;
+      else if (forceReload) chatThemes.value = [createDefaultChatTheme()];
+    }
+    if (canApply(STORAGE_KEYS.chatThemeByChar)) {
+      const parsed = parseJsonSafe<Record<string, string>>(entries[STORAGE_KEYS.chatThemeByChar]);
+      if (parsed && typeof parsed === 'object') chatThemeByChar.value = parsed;
+      else if (forceReload) chatThemeByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.customWidgets)) {
+      const parsed = parseJsonSafe<CustomWidgetTemplate[]>(entries[STORAGE_KEYS.customWidgets]);
+      if (Array.isArray(parsed)) customWidgets.value = parsed;
+      else if (forceReload) customWidgets.value = [];
+    }
+    if (canApply(STORAGE_KEYS.customAppIcons)) {
+      const parsed = parseJsonSafe<Partial<Record<HomeAppId, string>>>(entries[STORAGE_KEYS.customAppIcons]);
+      if (parsed && typeof parsed === 'object') customAppIcons.value = parsed;
+      else if (forceReload) customAppIcons.value = {};
+    }
+    if (canApply(STORAGE_KEYS.mistSplashSettings)) {
+      const parsed = parseJsonSafe<Partial<MistSplashSettings>>(entries[STORAGE_KEYS.mistSplashSettings]);
+      if (parsed && typeof parsed === 'object') {
+        mistSplashSettings.value = normalizeMistSplashSettings(parsed);
+      } else if (forceReload) {
+        mistSplashSettings.value = normalizeMistSplashSettings({});
+      }
+    }
+    if (canApply(STORAGE_KEYS.desktopPages)) {
+      const parsed = parseJsonSafe<DesktopPage[]>(entries[STORAGE_KEYS.desktopPages]);
+      if (Array.isArray(parsed)) desktopPages.value = normalizeDesktopPages(parsed);
+      else if (forceReload) desktopPages.value = normalizeDesktopPages([]);
+    }
+    if (canApply(STORAGE_KEYS.timeSettings)) {
+      const parsed = parseJsonSafe<TimeSettings>(entries[STORAGE_KEYS.timeSettings]);
+      if (parsed && typeof parsed === 'object') timeSettings.value = parsed;
+    }
+    if (canApply(STORAGE_KEYS.maskByChar)) {
+      const parsed = parseJsonSafe<Record<string, string>>(entries[STORAGE_KEYS.maskByChar]);
+      if (parsed && typeof parsed === 'object') maskByChar.value = parsed;
+      else if (forceReload) maskByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.maskByGroup)) {
+      const parsed = parseJsonSafe<Record<string, string>>(entries[STORAGE_KEYS.maskByGroup]);
+      if (parsed && typeof parsed === 'object') maskByGroup.value = parsed;
+      else if (forceReload) maskByGroup.value = {};
+    }
+    if (canApply(STORAGE_KEYS.userMasks)) {
+      const parsed = parseJsonSafe<Array<Partial<UserMask>>>(entries[STORAGE_KEYS.userMasks]);
+      if (Array.isArray(parsed)) {
+        userMasks.value = parsed.map((m) => {
+          const id = m.id || createId('mask');
+          const syncedRooms = buildBoundRoomIdsForMask(id, maskByChar.value, maskByGroup.value);
+          const existingRooms = Array.isArray(m.boundRoomIds) ? m.boundRoomIds : [];
+          return {
+            id,
+            name: m.name || '',
+            avatar: m.avatar || '',
+            gender: m.gender || '',
+            age: m.age || '',
+            identity: m.identity || '',
+            appearance: m.appearance || '',
+            personality: m.personality || '',
+            background: m.background || '',
+            isGlobal: Boolean(m.isGlobal),
+            boundRoomIds: syncedRooms.length > 0 ? syncedRooms : existingRooms,
+            updatedAt: m.updatedAt ?? Date.now(),
+          };
+        });
+      } else if (forceReload) {
+        userMasks.value = [];
+      }
+    }
+    if (canApply(STORAGE_KEYS.globalRegexRules)) {
+      const parsed = parseJsonSafe<GlobalRegexRule[] | null>(entries[STORAGE_KEYS.globalRegexRules]);
+      if (Array.isArray(parsed)) globalRegexRules.value = parsed;
+      else if (forceReload) globalRegexRules.value = [...DEFAULT_STARTER_REGEX_RULES];
+    }
+    if (canApply(STORAGE_KEYS.quickReplySets)) {
+      const parsed = parseJsonSafe<QuickReplySet[] | null>(entries[STORAGE_KEYS.quickReplySets]);
+      if (Array.isArray(parsed)) quickReplySets.value = parsed;
+      else if (forceReload) quickReplySets.value = [...DEFAULT_STARTER_QUICK_REPLY_SETS];
+    }
+    if (canApply(STORAGE_KEYS.tokenUsageLogs)) {
+      const parsed = parseJsonSafe<TokenUsageRecord[]>(entries[STORAGE_KEYS.tokenUsageLogs]);
+      if (Array.isArray(parsed)) tokenUsageLogs.value = parsed;
+      else if (forceReload) tokenUsageLogs.value = [];
+    }
+    if (canApply(STORAGE_KEYS.tavernSettings)) {
+      const parsed = parseJsonSafe<Partial<TavernEngineSettings>>(entries[STORAGE_KEYS.tavernSettings]);
+      if (parsed && typeof parsed === 'object') {
+        tavernSettings.value = { ...DEFAULT_TAVERN_SETTINGS, ...parsed };
+      }
+    }
+    if (canApply(STORAGE_KEYS.toolboxApps)) {
+      const parsed = parseJsonSafe<ToolboxApp[]>(entries[STORAGE_KEYS.toolboxApps]);
+      if (Array.isArray(parsed)) toolboxApps.value = parsed;
+    }
+    if (canApply(STORAGE_KEYS.toolboxAppData)) {
+      const parsed = parseJsonSafe<Record<string, Record<string, string>>>(entries[STORAGE_KEYS.toolboxAppData]);
+      if (parsed && typeof parsed === 'object') toolboxAppData.value = parsed;
+      else if (forceReload) toolboxAppData.value = {};
+    }
+    if (canApply(STORAGE_KEYS.zcodeProjects)) {
+      const parsed = parseJsonSafe<ZCodeProject[]>(entries[STORAGE_KEYS.zcodeProjects]);
+      if (Array.isArray(parsed)) zcodeProjects.value = parsed;
+      else if (forceReload) zcodeProjects.value = [];
+    }
+    if (canApply(STORAGE_KEYS.zcodeSkinMode)) {
+      const parsed = parseJsonSafe<ZCodeSkinMode>(entries[STORAGE_KEYS.zcodeSkinMode]);
+      if (parsed) zcodeSkinMode.value = parsed;
+    }
+    if (canApply(STORAGE_KEYS.islandGuestIds)) {
+      const parsed = parseJsonSafe<string[]>(entries[STORAGE_KEYS.islandGuestIds]);
+      if (Array.isArray(parsed)) islandGuestIds.value = parsed.slice(0, 3);
+      else if (forceReload) islandGuestIds.value = [];
+    }
+    if (canApply(STORAGE_KEYS.islandCharacterStates)) {
+      const parsed = parseJsonSafe<Record<string, IslandCharacterState>>(entries[STORAGE_KEYS.islandCharacterStates]);
+      if (parsed && typeof parsed === 'object') islandCharacterStates.value = parsed;
+      else if (forceReload) islandCharacterStates.value = {};
+    }
+    if (canApply(STORAGE_KEYS.islandUserState)) {
+      const parsed = parseJsonSafe<Partial<IslandUserState>>(entries[STORAGE_KEYS.islandUserState]);
+      if (parsed && typeof parsed === 'object') {
+        islandUserState.value = { ...DEFAULT_ISLAND_USER_STATE, ...parsed };
+      }
+    }
+    if (canApply(STORAGE_KEYS.globalBehaviorPolicy)) {
+      const parsed = parseJsonSafe<Partial<IslandBehaviorPolicy> | null>(entries[STORAGE_KEYS.globalBehaviorPolicy]);
+      if (parsed && typeof parsed === 'object') {
+        globalBehaviorPolicy.value = normalizeBehaviorPolicy(parsed);
+      }
+    }
+    if (canApply(STORAGE_KEYS.characterBehaviorOverrides)) {
+      const parsed = parseJsonSafe<Record<string, Partial<CharacterBehaviorOverride>>>(entries[STORAGE_KEYS.characterBehaviorOverrides]);
+      if (parsed && typeof parsed === 'object') {
+        const normalized: Record<string, CharacterBehaviorOverride> = {};
+        for (const [charId, val] of Object.entries(parsed)) {
+          normalized[charId] = normalizeCharacterBehaviorOverride(val);
+        }
+        characterBehaviorOverrides.value = normalized;
+      } else if (forceReload) {
+        characterBehaviorOverrides.value = {};
+      }
+    }
+    if (canApply(STORAGE_KEYS.islandFamilyByChar)) {
+      const parsed = parseJsonSafe<Record<string, IslandPairFamilyState>>(entries[STORAGE_KEYS.islandFamilyByChar]);
+      if (parsed && typeof parsed === 'object') islandFamilyByChar.value = parsed;
+      else if (forceReload) islandFamilyByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.islandChildren)) {
+      const parsed = parseJsonSafe<IslandChildProfile[]>(entries[STORAGE_KEYS.islandChildren]);
+      if (Array.isArray(parsed)) islandChildren.value = parsed;
+      else if (forceReload) islandChildren.value = [];
+    }
+    if (canApply(STORAGE_KEYS.islandMuseumExhibits)) {
+      const parsed = parseJsonSafe<IslandMuseumExhibit[]>(entries[STORAGE_KEYS.islandMuseumExhibits]);
+      if (Array.isArray(parsed)) islandMuseumExhibits.value = parsed;
+      else if (forceReload) islandMuseumExhibits.value = [];
+    }
+    if (canApply(STORAGE_KEYS.islandFaceToFaceByChar)) {
+      const parsed = parseJsonSafe<Record<string, IslandFaceToFaceTurn[]>>(entries[STORAGE_KEYS.islandFaceToFaceByChar]);
+      if (parsed && typeof parsed === 'object') islandFaceToFaceByChar.value = parsed;
+      else if (forceReload) islandFaceToFaceByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.islandChildChats)) {
+      const parsed = parseJsonSafe<Record<string, ChatMessage[]>>(entries[STORAGE_KEYS.islandChildChats]);
+      if (parsed && typeof parsed === 'object') islandChildChats.value = parsed;
+      else if (forceReload) islandChildChats.value = {};
+    }
+    if (canApply(STORAGE_KEYS.islandLastLeftAt)) {
+      const parsed = parseJsonSafe<number>(entries[STORAGE_KEYS.islandLastLeftAt]);
+      if (typeof parsed === 'number') islandLastLeftAt.value = parsed;
+    }
+    if (canApply(STORAGE_KEYS.characterRelations)) {
+      const parsed = parseJsonSafe<CharacterRelationEdge[]>(entries[STORAGE_KEYS.characterRelations]);
+      if (Array.isArray(parsed)) characterRelations.value = parsed;
+      else if (forceReload) characterRelations.value = [];
+    }
+    if (canApply(STORAGE_KEYS.momentsPosts)) {
+      const parsed = parseJsonSafe<MomentsPost[]>(entries[STORAGE_KEYS.momentsPosts]);
+      if (Array.isArray(parsed)) momentsPosts.value = parsed;
+      else if (forceReload) momentsPosts.value = [];
+    }
+    if (canApply(STORAGE_KEYS.momentsActivityMeta)) {
+      const parsed = parseJsonSafe<MomentsActivityMeta>(entries[STORAGE_KEYS.momentsActivityMeta]);
+      if (parsed && typeof parsed === 'object') momentsActivityMeta.value = parsed;
+    }
+
+    await nextTick();
+  } finally {
+    isHydratingFromIdb = false;
+  }
+
+  pruneOversizedLocalStorageMirrors(allAppKeys);
+  await ensurePersistentStoragePermission();
+  await refreshStorageMetrics();
+}
+
+void hydrateAppStoreFromIdb();
 
 export function useAppStore() {
   function saveWorldBook(book: WorldBook) {
@@ -2331,9 +2816,13 @@ export function useAppStore() {
   }
 
   function saveCustomWidget(widget: CustomWidgetTemplate) {
+    const span = parseWidgetSpan(widget);
     const idx = customWidgets.value.findIndex((w) => w.id === widget.id);
     const updated: CustomWidgetTemplate = {
       ...widget,
+      size: `${span.w}x${span.h}`,
+      spanCols: span.w,
+      spanRows: span.h,
       updatedAt: Date.now(),
     };
     if (idx >= 0) {
@@ -2341,6 +2830,7 @@ export function useAppStore() {
     } else {
       customWidgets.value.unshift(updated);
     }
+    desktopPages.value = normalizeDesktopPages(desktopPages.value);
   }
 
   function deleteCustomWidget(widgetId: string) {
@@ -2354,9 +2844,8 @@ export function useAppStore() {
   }
 
   function getDesktopItemCellCost(item: DesktopItemRef): number {
-    if (item.kind === 'app' || item.kind === 'tool') return 1;
-    const tpl = customWidgets.value.find((w) => w.id === item.widgetId);
-    return tpl?.size === '4x2' ? 8 : 4;
+    const span = getDesktopItemSpan(item);
+    return span.w * span.h;
   }
 
   function getDesktopPageUsedCells(page: DesktopPage): number {
@@ -2381,8 +2870,7 @@ export function useAppStore() {
 
   function addWidgetToDesktop(widgetId: string, preferredPageIndex = 0): number {
     const tpl = customWidgets.value.find((w) => w.id === widgetId);
-    const w = tpl?.size === '4x2' ? 4 : 2;
-    const h = 2;
+    const { w, h } = parseWidgetSpan(tpl);
     const instance: DesktopItemRef = {
       instanceId: createId('winst'),
       kind: 'widget',
@@ -4477,7 +4965,139 @@ export function useAppStore() {
     };
   }
 
+  async function exportFullDeviceBackup(): Promise<{
+    jsonText: string;
+    stats: {
+      keyCount: number;
+      characterCount: number;
+      messageCount: number;
+      archiveCount: number;
+    };
+  }> {
+    await flushAllPendingWrites();
+    const idbEntries = await idbReadAllEntries();
+    const entries: Record<string, unknown> = {};
+
+    for (const [k, raw] of Object.entries(idbEntries)) {
+      try {
+        entries[k] = JSON.parse(raw);
+      } catch {
+        entries[k] = raw;
+      }
+    }
+
+    const knownKeys = [
+      ...Object.values(STORAGE_KEYS),
+      ...XUBUXUE_STORAGE_KEYS,
+      ...MUSIC_STORAGE_KEYS,
+      'mini_phone_simulator_worlds_v1',
+      'mini_phone_simulator_branches_v1',
+    ];
+    for (const key of knownKeys) {
+      if (entries[key] !== undefined) continue;
+      try {
+        const lsVal = window.localStorage.getItem(key);
+        if (lsVal !== null) {
+          try {
+            entries[key] = JSON.parse(lsVal);
+          } catch {
+            entries[key] = lsVal;
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    const singleCount = Object.values(singleChats.value).reduce((s, list) => s + list.length, 0);
+    const storyCount = Object.values(storyChats.value).reduce((s, list) => s + list.length, 0);
+    const groupCount = groupChats.value.reduce((s, g) => s + g.messages.length, 0);
+    const archiveCount = Object.values(memoryArchives.value).reduce((s, list) => s + list.length, 0);
+
+    const payload = {
+      kind: 'mini_phone_full_backup',
+      version: 1,
+      exportedAt: Date.now(),
+      entries,
+    };
+
+    return {
+      jsonText: JSON.stringify(payload),
+      stats: {
+        keyCount: Object.keys(entries).length,
+        characterCount: characters.value.length,
+        messageCount: singleCount + storyCount + groupCount,
+        archiveCount,
+      },
+    };
+  }
+
+  async function importFullDeviceBackup(
+    rawText: string
+  ): Promise<{ ok: boolean; error?: string; restoredKeys: number }> {
+    try {
+      const parsed = JSON.parse(rawText) as Record<string, unknown>;
+      if (!parsed || typeof parsed !== 'object') {
+        return { ok: false, error: '备份文件不是有效的 JSON 对象', restoredKeys: 0 };
+      }
+
+      const rawEntries =
+        parsed.kind === 'mini_phone_full_backup' && parsed.entries && typeof parsed.entries === 'object'
+          ? (parsed.entries as Record<string, unknown>)
+          : parsed;
+
+      const validEntries = Object.entries(rawEntries).filter(([k]) =>
+        k.startsWith('mini_phone_')
+      );
+      if (validEntries.length === 0) {
+        return { ok: false, error: '未在文件中检测到有效的小手机整机备份数据', restoredKeys: 0 };
+      }
+
+      for (const [key, val] of validEntries) {
+        const rawJson = typeof val === 'string' && key === STORAGE_KEYS.musicToolboxSeeded
+          ? val
+          : JSON.stringify(val);
+        await enqueuePersistRaw(key, rawJson);
+      }
+
+      await flushAllPendingWrites();
+      await hydrateAppStoreFromIdb({ forceReload: true });
+      await hydrateXuBuXueFromIdb({ forceReload: true });
+      await hydrateMusicPlayerFromIdb({ forceReload: true });
+      await refreshStorageMetrics();
+
+      return { ok: true, restoredKeys: validEntries.length };
+    } catch (err) {
+      return {
+        ok: false,
+        error: err instanceof Error ? err.message : '备份文件解析失败',
+        restoredKeys: 0,
+      };
+    }
+  }
+
+  async function cleanupStorageMirrors(): Promise<{ freedBytes: number }> {
+    const knownKeys = [
+      ...Object.values(STORAGE_KEYS),
+      ...XUBUXUE_STORAGE_KEYS,
+      ...MUSIC_STORAGE_KEYS,
+      'mini_phone_simulator_worlds_v1',
+      'mini_phone_simulator_branches_v1',
+    ];
+    const freedBytes = pruneOversizedLocalStorageMirrors(knownKeys);
+    await refreshStorageMetrics();
+    return { freedBytes };
+  }
+
   return {
+    storageAlert,
+    storageMetrics,
+    dismissStorageAlert,
+    refreshStorageMetrics,
+    ensurePersistentStoragePermission,
+    exportFullDeviceBackup,
+    importFullDeviceBackup,
+    cleanupStorageMirrors,
     worldBooks,
     characters,
     singleChats,

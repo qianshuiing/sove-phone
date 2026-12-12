@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
+import { AlertTriangle, X } from 'lucide-vue-next';
 import PhoneStatusBar from './components/PhoneStatusBar.vue';
 import BottomNavBar from './components/BottomNavBar.vue';
 import MistSplashScreen from './components/MistSplashScreen.vue';
@@ -151,6 +152,31 @@ function handleOpenMusicPlayer() {
 
       <!-- Top mini-phone status bar -->
       <PhoneStatusBar class="relative z-[1]" />
+
+      <!-- Storage Quota / Persistence Alert Banner -->
+      <div
+        v-if="store.storageAlert.value"
+        role="alert"
+        class="relative z-20 flex shrink-0 items-start gap-2 border-b border-[#E5B8B0] bg-[#FDF1EE] px-3 py-2 text-xs text-[#8C3B32]"
+      >
+        <AlertTriangle :size="15" class="mt-0.5 shrink-0 text-[#B44A3E]" />
+        <p class="min-w-0 flex-1 leading-snug">{{ store.storageAlert.value.message }}</p>
+        <button
+          type="button"
+          class="shrink-0 rounded-lg border border-[#DEB1A8] bg-white px-2 py-0.5 text-[11px] font-medium text-[#8C3B32] hover:bg-[#FFF8F6]"
+          @click="handleOpenApp('settings')"
+        >
+          去备份
+        </button>
+        <button
+          type="button"
+          aria-label="关闭存储提醒"
+          class="shrink-0 rounded-md p-0.5 text-[#8C3B32]/80 hover:bg-[#F5DBD6]"
+          @click="store.dismissStorageAlert()"
+        >
+          <X :size="14" />
+        </button>
+      </div>
 
       <!-- Main screen viewport -->
       <main class="phone-main-viewport relative z-[1] flex-1 overflow-y-auto overflow-x-hidden">
