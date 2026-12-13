@@ -27,6 +27,7 @@ import type {
   PresetEntry,
   PresetMode,
 } from '../types/models';
+import { OFFICIAL_BRAND_ICON } from '../utils/brandIcons';
 import {
   fetchModelsFromApi,
   generateImageViaApi,
@@ -48,6 +49,7 @@ import {
 
 const emit = defineEmits<{
   (e: 'back'): void;
+  (e: 'preview-splash'): void;
 }>();
 
 const {
@@ -86,7 +88,16 @@ const {
   setActivePreset,
   toggleExclusiveTimeSwitch,
   setVirtualDateTime,
+  mistSplashSettings,
+  updateMistSplashSettings,
 } = useAppStore();
+
+const activeBrandIcon = OFFICIAL_BRAND_ICON;
+
+function handlePreviewBrandSplash() {
+  updateMistSplashSettings({ effectId: 'brand_badge' });
+  emit('preview-splash');
+}
 
 type SettingsSection =
   | 'home'
@@ -756,6 +767,34 @@ async function handleCleanupMirrors() {
       </div>
 
       <div class="flex-1 space-y-3 overflow-y-auto overscroll-contain px-4 py-4">
+        <!-- 0. 品牌 Logo 徽章卡片 -->
+        <div class="rounded-3xl border border-theme-border bg-theme-surface p-4 shadow-[0_4px_14px_rgba(46,58,70,0.05)]">
+          <div class="flex items-center gap-3.5">
+            <div class="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-theme-border bg-[#FAF9F7]">
+              <img
+                :src="activeBrandIcon.src"
+                :alt="activeBrandIcon.name"
+                referrerPolicy="no-referrer"
+                class="h-full w-full object-cover"
+                :class="activeBrandIcon.imageClass"
+              />
+            </div>
+            <div class="min-w-0 flex-1">
+              <h2 class="text-base font-semibold text-theme-ink truncate">小窝小手机</h2>
+              <p class="mt-0.5 text-xs text-theme-ink-muted truncate">
+                专属的温柔陪伴角落
+              </p>
+            </div>
+            <button
+              type="button"
+              class="min-h-[40px] shrink-0 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover active:scale-95 whitespace-nowrap"
+              @click="handlePreviewBrandSplash"
+            >
+              试看开屏
+            </button>
+          </div>
+        </div>
+
         <!-- 1. 聊天 API -->
         <button
           type="button"

@@ -18,6 +18,7 @@ import {
   Loader2,
   Menu,
   MoreHorizontal,
+  Package,
   PanelRight,
   Plus,
   RotateCcw,
@@ -32,9 +33,11 @@ import { createId, useAppStore } from '../composables/useAppStore';
 import type {
   ChatApiProfile,
   ChatPreset,
+  SimulatorBranchInventoryEntry,
   SimulatorDisplaySettings,
   SimulatorMemoryState,
   SimulatorSaveBranch,
+  SimulatorTurnInventoryEvent,
   SimulatorTurnItem,
   SimulatorWorldData,
   StRegexScript,
@@ -44,16 +47,19 @@ import type {
 import { importPresetFromJson } from '../utils/presetIO';
 import { applyRegexScripts, evaluateStMacros } from '../utils/sillyTavernEngine';
 import {
+  applyInventoryEventsToBranch,
   applySimulatorMemoryUpdates,
   buildSimulatorMacroContext,
   createEmptyMemoryState,
+  createInitialBranchInventory,
   DEFAULT_SIMULATOR_DISPLAY,
   DEFAULT_SIMULATOR_MEMORY_RULES,
+  evaluateRoundInventoryUnlocks,
   normalizeDisplaySettings,
-  parseNovelFlowSegments,
   requestSimulatorAiReply,
-  type NovelFlowSegment,
+  syncBranchInventoryWithWorld,
 } from '../utils/simulatorEngine';
+import SimulatorTurnContent from './SimulatorTurnContent.vue';
 
 export type { SimulatorSaveBranch, SimulatorTurnItem };
 
@@ -151,6 +157,9 @@ function cloneBranch(b: SimulatorSaveBranch): SimulatorSaveBranch {
           }
         : {}),
       ...(t.slots ? { slots: { ...t.slots } } : {}),
+      ...(Array.isArray(t.inventoryEvents)
+        ? { inventoryEvents: t.inventoryEvents.map((ev) => ({ ...ev })) }
+        : {}),
     })),
     ...(Array.isArray(b.extraWorldBookIds)
       ? { extraWorldBookIds: [...b.extraWorldBookIds] }
@@ -168,18 +177,26 @@ function cloneBranch(b: SimulatorSaveBranch): SimulatorSaveBranch {
     ...(b.statusBarsSnapshot
       ? { statusBarsSnapshot: b.statusBarsSnapshot.map((s) => ({ ...s })) }
       : {}),
+    inventory: Array.isArray(b.inventory)
+      ? b.inventory.map((item) => ({ ...item }))
+      : createInitialBranchInventory(props.world.inventoryItems),
   };
 }
 
 const branches = ref<SimulatorSaveBranch[]>(
   props.initialBranches && props.initialBranches.length > 0
-    ? props.initialBranches.map(cloneBranch)
+    ? props.initialBranches.map((b) => {
+        const cloned = cloneBranch(b);
+        cloned.inventory = syncBranchInventoryWithWorld(cloned, props.world);
+        return cloned;
+      })
     : [
         {
           id: 'branch_main',
           name: '主线存档',
           turns: createInitialTurns(),
           memory: createEmptyMemoryState(),
+          inventory: createInitialBranchInventory(props.world.inventoryItems),
           updatedAt: Date.now(),
         },
       ]
@@ -215,6 +232,17 @@ watch(
       syncBranches();
     }
   }
+);
+
+watch(
+  () => props.world.inventoryItems,
+  () => {
+    for (const b of branches.value) {
+      b.inventory = syncBranchInventoryWithWorld(b, props.world);
+    }
+    syncBranches();
+  },
+  { deep: true }
 );
 
 // ==========================================
@@ -331,10 +359,16 @@ const generationError = ref('');
 
 const showDisplayPopover = ref(false);
 const showSidebarDrawer = ref(false);
+const sidebarTab = ref<'status' | 'inventory'>('status');
 const showPlayMenu = ref(false);
 const playMenuTab = ref<PlayMenuTab>('core');
 const menuFeedback = ref('');
 const authorNoteExpanded = ref(false);
+
+function openSidebarTab(tab: 'status' | 'inventory') {
+  sidebarTab.value = tab;
+  showSidebarDrawer.value = true;
+}
 
 const showBranchModal = ref(false);
 const branchNotice = ref('');
@@ -399,10 +433,6 @@ function formatTurnRawText(turn: SimulatorTurnItem, depthFromEnd: number): strin
   });
 }
 
-function getNovelSegmentsForTurn(turn: SimulatorTurnItem, depthFromEnd: number): NovelFlowSegment[] {
-  return parseNovelFlowSegments(formatTurnRawText(turn, depthFromEnd));
-}
-
 function hasTurnMemory(turn: SimulatorTurnItem): boolean {
   const m = turn.memUpdates;
   if (!m) return false;
@@ -448,8 +478,25 @@ const activeStatusBars = computed(() => {
   return props.world.statusBars;
 });
 
+const branchInventory = computed<SimulatorBranchInventoryEntry[]>(
+  () => activeBranch.value?.inventory ?? []
+);
+
+const unlockedInventoryItems = computed<SimulatorBranchInventoryEntry[]>(() =>
+  branchInventory.value.filter((item) => item.unlocked)
+);
+
+const lockedInventoryCount = computed<number>(
+  () => branchInventory.value.filter((item) => !item.unlocked).length
+);
+
+const commandPanels = computed(() => props.world.commandPanels ?? []);
+
 const hasSidebarContent = computed(
-  () => activeStatusBars.value.length > 0 || Boolean(activeBranch.value?.sidebarHtml?.trim())
+  () =>
+    activeStatusBars.value.length > 0 ||
+    Boolean(activeBranch.value?.sidebarHtml?.trim()) ||
+    unlockedInventoryItems.value.length > 0
 );
 
 const canRegenerate = computed(() => {
@@ -477,6 +524,16 @@ async function runAiGenerationForBranch(turnsOverride?: SimulatorTurnItem[]) {
   const targetBranch = activeBranch.value;
 
   try {
+    const targetTurnsBeforeAi = turnsOverride ?? targetBranch.turns;
+    const currentRound = targetTurnsBeforeAi.filter((t) => t.role === 'user').length;
+    const syncedInventory = syncBranchInventoryWithWorld(targetBranch, props.world);
+    const roundUnlockRes = evaluateRoundInventoryUnlocks({
+      inventory: syncedInventory,
+      worldItems: props.world.inventoryItems,
+      currentRound,
+    });
+    targetBranch.inventory = roundUnlockRes.nextInventory;
+
     const res = await requestSimulatorAiReply({
       world: props.world,
       branch: targetBranch,
@@ -496,6 +553,18 @@ async function runAiGenerationForBranch(turnsOverride?: SimulatorTurnItem[]) {
       return;
     }
 
+    const combinedInventoryEvents: SimulatorTurnInventoryEvent[] = [
+      ...roundUnlockRes.unlockedEvents,
+      ...res.inventoryEvents,
+    ];
+    if (combinedInventoryEvents.length > 0) {
+      targetBranch.inventory = applyInventoryEventsToBranch({
+        inventory: targetBranch.inventory ?? syncedInventory,
+        events: combinedInventoryEvents,
+        currentRound,
+      });
+    }
+
     const aiTurn: SimulatorTurnItem = {
       id: `turn_ai_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       role: 'character',
@@ -503,6 +572,7 @@ async function runAiGenerationForBranch(turnsOverride?: SimulatorTurnItem[]) {
       createdAt: Date.now(),
       memUpdates: res.memUpdates,
       slots: Object.keys(res.slots).length > 0 ? res.slots : undefined,
+      ...(combinedInventoryEvents.length > 0 ? { inventoryEvents: combinedInventoryEvents } : {}),
     };
 
     if (turnsOverride) {
@@ -578,6 +648,38 @@ function insertDirectivePrefix() {
     draftInput.value = '$';
   } else if (!draftInput.value.startsWith('$')) {
     draftInput.value = `$${draftInput.value}`;
+  }
+}
+
+function triggerCommandShortcut(cmdText: string) {
+  const clean = cmdText.trim();
+  if (!clean || isGenerating.value) return;
+  if (/[\[\]【】<>]/.test(clean)) {
+    draftInput.value = `${clean} `;
+    return;
+  }
+  if (draftInput.value.trim()) {
+    draftInput.value = `${clean} ${draftInput.value.trim()}`;
+    return;
+  }
+  void handleSendInput(clean);
+}
+
+function useInventoryItemInStory(item: SimulatorBranchInventoryEntry) {
+  showSidebarDrawer.value = false;
+  void handleSendInput(`使用物品【${item.name}】`);
+}
+
+function inventoryEventLabel(action: SimulatorTurnInventoryEvent['action']): string {
+  switch (action) {
+    case 'get':
+      return '获得物品';
+    case 'use':
+      return '使用物品';
+    case 'lost':
+      return '失去物品';
+    case 'update':
+      return '物品变更';
   }
 }
 
@@ -849,8 +951,12 @@ async function handleImportBranchFile(event: Event) {
           ? (rawBranch.memory as SimulatorMemoryState)
           : createEmptyMemoryState(),
       sidebarHtml: typeof rawBranch.sidebarHtml === 'string' ? rawBranch.sidebarHtml : undefined,
+      inventory: Array.isArray(rawBranch.inventory)
+        ? (rawBranch.inventory as SimulatorBranchInventoryEntry[])
+        : createInitialBranchInventory(props.world.inventoryItems),
       updatedAt: Date.now(),
     };
+    newBranch.inventory = syncBranchInventoryWithWorld(newBranch, props.world);
     branches.value.push(newBranch);
     activeBranchId.value = newBranch.id;
     branchNotice.value = `已导入分支「${newBranch.name}」`;
@@ -1083,17 +1189,13 @@ function openApiSettingsMenu() {
 
         <button
           type="button"
-          aria-label="侧边状态栏"
-          title="侧边状态栏"
+          aria-label="状态与物品栏"
+          title="状态与物品栏"
           class="relative flex h-10 w-9 items-center justify-center rounded-xl transition-colors active:scale-95"
           :class="isLightBackdrop ? 'hover:bg-black/8' : 'hover:bg-white/10'"
           @click="showSidebarDrawer = true"
         >
           <PanelRight :size="15" />
-          <span
-            v-if="hasSidebarContent"
-            class="absolute right-1.5 top-2 h-1.5 w-1.5 rounded-full bg-emerald-400"
-          />
         </button>
 
         <button
@@ -1263,8 +1365,14 @@ function openApiSettingsMenu() {
             ? 'border-black/10 bg-white/60 text-[#1E242B]'
             : 'border-white/12 bg-black/40 text-white/90'
         "
-        v-html="slotHtml"
-      />
+      >
+        <SimulatorTurnContent
+          :raw-text="slotHtml"
+          :scope-id="`sim_slot_top_${sIdx}`"
+          :is-light-backdrop="isLightBackdrop"
+          @select-option="handleSendInput($event)"
+        />
+      </div>
 
       <!-- Empty State -->
       <div
@@ -1399,56 +1507,39 @@ function openApiSettingsMenu() {
             </div>
           </div>
 
-          <!-- Novel Flow Segments (Dialog / Think / Emphasis / Prose + Sanitized HTML) -->
-          <div class="space-y-3 text-[15px] leading-[1.85] tracking-[0.01em]">
-            <template
-              v-for="(seg, segIdx) in getNovelSegmentsForTurn(turn, (activeBranch?.turns.length ?? 1) - 1 - tIdx)"
-              :key="`${turn.id}_seg_${segIdx}`"
-            >
-              <div v-if="seg.type === 'prose'" class="space-y-2.5">
-                <template v-for="(line, lIdx) in seg.lines" :key="`ln_${lIdx}`">
-                  <p
-                    v-if="line.kind === 'dialog'"
-                    class="border-l-2 pl-2.5 font-medium"
-                    :class="
-                      isLightBackdrop
-                        ? 'border-[#334E68]/50 text-[#102A43]'
-                        : 'border-amber-200/55 text-[#FFF8EB]'
-                    "
-                  >
-                    {{ line.text }}
-                  </p>
-                  <p
-                    v-else-if="line.kind === 'think'"
-                    class="text-[14px] italic leading-[1.8]"
-                    :class="isLightBackdrop ? 'text-[#485665]' : 'text-white/65'"
-                  >
-                    {{ line.text }}
-                  </p>
-                  <p
-                    v-else-if="line.kind === 'em'"
-                    class="font-semibold"
-                    :class="isLightBackdrop ? 'text-[#1D3557]' : 'text-amber-200'"
-                  >
-                    {{ line.text }}
-                  </p>
-                  <p v-else class="break-words">
-                    {{ line.text }}
-                  </p>
-                </template>
-              </div>
+          <!-- Rich Mixed Narrative Flow (<scenario>/<message>/<system>/HTML/SVG/Scoped CSS + Prose) -->
+          <SimulatorTurnContent
+            :raw-text="formatTurnRawText(turn, (activeBranch?.turns.length ?? 1) - 1 - tIdx)"
+            :scope-id="`sim_turn_${turn.id}`"
+            :is-light-backdrop="isLightBackdrop"
+            @select-option="handleSendInput($event)"
+          />
 
-              <div
-                v-else
-                class="sim-inline-html overflow-x-auto rounded-2xl border p-3 text-[13px] leading-relaxed backdrop-blur-md"
-                :class="
-                  isLightBackdrop
-                    ? 'border-black/10 bg-white/65 text-[#1E242B]'
-                    : 'border-white/12 bg-black/35 text-white/95'
-                "
-                v-html="seg.html"
-              />
-            </template>
+          <!-- Turn Inventory Changes -->
+          <div
+            v-if="turn.inventoryEvents && turn.inventoryEvents.length > 0"
+            class="space-y-1.5 pt-0.5"
+          >
+            <div
+              v-for="(ev, evIdx) in turn.inventoryEvents"
+              :key="`inv_ev_${turn.id}_${evIdx}`"
+              class="flex items-start gap-2 rounded-xl border px-3 py-2 text-xs backdrop-blur-md"
+              :class="
+                isLightBackdrop
+                  ? 'border-black/10 bg-white/75 text-[#1E242B]'
+                  : 'border-white/14 bg-black/40 text-white/90'
+              "
+            >
+              <Package :size="14" class="mt-0.5 shrink-0 opacity-80" />
+              <div class="min-w-0 flex-1">
+                <p class="font-semibold">
+                  {{ inventoryEventLabel(ev.action) }} · {{ ev.name }}
+                </p>
+                <p v-if="ev.detail" class="mt-0.5 text-[11px] leading-relaxed opacity-80">
+                  {{ ev.detail }}
+                </p>
+              </div>
+            </div>
           </div>
 
           <!-- Turn Footer Actions Row (··· Menu + Collapsible <MEMORY>) -->
@@ -1571,8 +1662,14 @@ function openApiSettingsMenu() {
             ? 'border-black/10 bg-white/60 text-[#1E242B]'
             : 'border-white/12 bg-black/40 text-white/90'
         "
-        v-html="slotHtml"
-      />
+      >
+        <SimulatorTurnContent
+          :raw-text="slotHtml"
+          :scope-id="`sim_slot_bot_${bIdx}`"
+          :is-light-backdrop="isLightBackdrop"
+          @select-option="handleSendInput($event)"
+        />
+      </div>
 
       <!-- Generating Indicator -->
       <div
@@ -1618,24 +1715,57 @@ function openApiSettingsMenu() {
       "
     >
       <div class="mb-1.5 flex items-center justify-between gap-2">
-        <button
-          type="button"
-          class="inline-flex min-h-[26px] items-center gap-1 rounded-lg border px-2 text-[11px] transition-colors"
-          :class="
-            isLightBackdrop
-              ? 'border-black/12 bg-black/5 text-[#3F4B58] hover:bg-black/10'
-              : 'border-white/15 bg-white/8 text-white/75 hover:bg-white/15'
-          "
-          @click="insertDirectivePrefix"
-        >
-          <span class="font-mono font-bold">$</span>
-          <span>插入即时指令</span>
-        </button>
+        <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
+          <button
+            type="button"
+            class="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] transition-colors"
+            :class="
+              isLightBackdrop
+                ? 'border-black/12 bg-black/5 text-[#3F4B58] hover:bg-black/10'
+                : 'border-white/15 bg-white/8 text-white/80 hover:bg-white/15'
+            "
+            @click="insertDirectivePrefix"
+          >
+            <span class="font-mono font-bold">$</span>
+            <span>即时指令</span>
+          </button>
+
+          <button
+            v-for="cmd in commandPanels"
+            :key="cmd.id"
+            type="button"
+            :title="cmd.description + (cmd.timePause ? '（时间静止）' : '')"
+            class="inline-flex min-h-[28px] shrink-0 items-center whitespace-nowrap rounded-lg border px-2 font-mono text-[11px] transition-colors active:scale-95"
+            :class="
+              isLightBackdrop
+                ? 'border-black/12 bg-white/75 text-[#1E242B] hover:bg-white'
+                : 'border-white/18 bg-white/10 text-amber-200 hover:bg-white/20'
+            "
+            @click="triggerCommandShortcut(cmd.command)"
+          >
+            {{ cmd.command }}
+          </button>
+
+          <button
+            v-if="branchInventory.length > 0"
+            type="button"
+            class="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] tabular-nums transition-colors"
+            :class="
+              isLightBackdrop
+                ? 'border-black/12 bg-white/75 text-[#1E242B] hover:bg-white'
+                : 'border-white/15 bg-white/8 text-white/85 hover:bg-white/15'
+            "
+            @click="openSidebarTab('inventory')"
+          >
+            <Package :size="11" />
+            <span>背包 {{ unlockedInventoryItems.length }}</span>
+          </button>
+        </div>
 
         <button
           v-if="canRegenerate"
           type="button"
-          class="inline-flex min-h-[26px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-medium transition-colors active:scale-95"
+          class="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[11px] font-medium transition-colors active:scale-95"
           :class="
             isLightBackdrop
               ? 'border-black/15 bg-white/80 text-[#1E242B] hover:bg-white'
@@ -1674,34 +1804,65 @@ function openApiSettingsMenu() {
       </form>
     </div>
 
-    <!-- Right Slide-Over Sidebar Drawer (状态栏 + <SLOT:sidebar>) -->
+    <!-- Right Slide-Over Sidebar Drawer (状态面板 + 物品栏) -->
     <div
       v-if="showSidebarDrawer"
       class="absolute inset-0 z-50 flex justify-end bg-black/50 backdrop-blur-[2px]"
       @click.self="showSidebarDrawer = false"
     >
       <aside
-        aria-label="状态侧边栏"
-        class="flex h-full w-[82%] max-w-xs flex-col border-l border-theme-border bg-theme-bg text-theme-ink shadow-2xl"
+        aria-label="状态与物品侧边栏"
+        class="flex h-full w-[84%] max-w-xs flex-col border-l border-theme-border bg-theme-bg text-theme-ink shadow-2xl"
       >
-        <div class="flex h-12 shrink-0 items-center justify-between border-b border-theme-border px-4">
-          <span class="text-sm font-semibold">状态面板</span>
+        <div class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-theme-border px-3">
+          <div class="grid flex-1 grid-cols-2 gap-1 rounded-xl bg-theme-surface-soft p-1 text-xs">
+            <button
+              type="button"
+              class="min-h-[30px] whitespace-nowrap rounded-lg font-medium transition-colors"
+              :class="
+                sidebarTab === 'status'
+                  ? 'bg-theme-accent-deep text-theme-on-accent'
+                  : 'text-theme-ink-muted hover:text-theme-ink'
+              "
+              @click="sidebarTab = 'status'"
+            >
+              状态面板
+            </button>
+            <button
+              type="button"
+              class="min-h-[30px] whitespace-nowrap rounded-lg font-medium tabular-nums transition-colors"
+              :class="
+                sidebarTab === 'inventory'
+                  ? 'bg-theme-accent-deep text-theme-on-accent'
+                  : 'text-theme-ink-muted hover:text-theme-ink'
+              "
+              @click="sidebarTab = 'inventory'"
+            >
+              物品栏 ({{ unlockedInventoryItems.length }})
+            </button>
+          </div>
           <button
             type="button"
             aria-label="关闭侧边栏"
-            class="flex h-8 w-8 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover"
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover"
             @click="showSidebarDrawer = false"
           >
             <X :size="16" />
           </button>
         </div>
 
-        <div class="flex-1 space-y-4 overflow-y-auto p-4">
+        <div v-if="sidebarTab === 'status'" class="flex-1 space-y-4 overflow-y-auto p-4">
           <div
             v-if="activeBranch?.sidebarHtml?.trim()"
             class="sim-slot-box overflow-x-auto rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-xs leading-relaxed"
-            v-html="activeBranch.sidebarHtml"
-          />
+          >
+            <SimulatorTurnContent
+              :raw-text="activeBranch.sidebarHtml"
+              scope-id="sim_slot_sidebar"
+              :is-light-backdrop="true"
+              @select-option="showSidebarDrawer = false; handleSendInput($event)"
+            />
+          </div>
 
           <div v-if="activeStatusBars.length > 0" class="space-y-2">
             <p class="text-[11px] font-semibold text-theme-accent-deep">设定状态栏</p>
@@ -1718,11 +1879,77 @@ function openApiSettingsMenu() {
           </div>
 
           <div
-            v-if="!hasSidebarContent"
+            v-if="!activeBranch?.sidebarHtml?.trim() && activeStatusBars.length === 0"
             class="rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-4 py-8 text-center text-xs text-theme-ink-muted"
           >
             暂无状态栏数据；当 AI 在对话中更新状态面板或卡片预设了状态项时，会实时显示在这里。
           </div>
+        </div>
+
+        <div v-else class="flex-1 space-y-3 overflow-y-auto p-4">
+          <div
+            v-if="unlockedInventoryItems.length === 0"
+            class="rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-4 py-8 text-center text-xs text-theme-ink-muted"
+          >
+            背包空空如也；推进剧情、探索场景或触发条件后获得的物品会展示在这里。
+          </div>
+
+          <div v-else class="space-y-2.5">
+            <div
+              v-for="item in unlockedInventoryItems"
+              :key="item.itemId"
+              class="space-y-1.5 rounded-xl border border-theme-border bg-theme-surface-soft p-3 text-xs"
+              :class="item.lost ? 'opacity-65' : ''"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <span class="font-semibold text-theme-ink">
+                  {{ item.name }}
+                  <span v-if="(item.count ?? 1) > 1" class="ml-1 text-[11px] font-normal text-theme-accent-deep tabular-nums">
+                    ×{{ item.count }}
+                  </span>
+                </span>
+                <span class="shrink-0 text-[10.5px] text-theme-ink-muted tabular-nums">
+                  {{
+                    item.lost
+                      ? '已消耗/遗失'
+                      : item.unlockedAtRound && item.unlockedAtRound > 0
+                        ? `第 ${item.unlockedAtRound} 轮解锁`
+                        : '初始携带'
+                  }}
+                </span>
+              </div>
+              <p v-if="item.category" class="text-[10.5px] text-theme-accent-deep">
+                {{ item.category }}
+              </p>
+              <p v-if="item.description" class="leading-relaxed text-theme-ink-muted">
+                {{ item.description }}
+              </p>
+              <p
+                v-if="item.unlockDescription"
+                class="rounded-lg bg-theme-bg/80 px-2 py-1 text-[11px] leading-relaxed text-theme-ink"
+              >
+                {{ item.unlockDescription }}
+              </p>
+              <p v-if="item.lost && item.lostReason" class="text-[11px] text-[#A44A42]">
+                状态说明：{{ item.lostReason }}
+              </p>
+              <button
+                v-if="!item.lost"
+                type="button"
+                class="mt-1 flex min-h-[34px] w-full items-center justify-center rounded-lg border border-theme-border bg-theme-tint text-[11px] font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover"
+                @click="useInventoryItemInStory(item)"
+              >
+                在剧情中使用
+              </button>
+            </div>
+          </div>
+
+          <p
+            v-if="lockedInventoryCount > 0"
+            class="rounded-xl border border-dashed border-theme-border px-3 py-2 text-center text-[11px] text-theme-ink-muted tabular-nums"
+          >
+            尚有 {{ lockedInventoryCount }} 件隐藏物品待探索解锁
+          </p>
         </div>
       </aside>
     </div>
@@ -1939,9 +2166,15 @@ function openApiSettingsMenu() {
                 :class="!world.selectedMaskId ? 'border-theme-accent-deep bg-theme-tint text-theme-ink' : 'border-theme-border bg-theme-surface-soft text-theme-ink-muted'"
                 @click="emit('update-world-selection', { selectedMaskId: '' })"
               >
-                <span>不使用面具</span>
+                <span>{{ world.defaultPlayerCognition?.trim() ? '不使用面具（沿用卡内默认认知）' : '不使用面具' }}</span>
                 <Check v-if="!world.selectedMaskId" :size="13" class="shrink-0 text-theme-accent-deep" />
               </button>
+              <p
+                v-if="!world.selectedMaskId && world.defaultPlayerCognition?.trim()"
+                class="rounded-xl border border-theme-border bg-theme-surface-soft px-3 py-2 text-[11px] leading-relaxed text-theme-ink-muted"
+              >
+                当前默认玩家认知：{{ world.defaultPlayerCognition.trim() }}
+              </p>
               <button
                 v-for="mask in userMasks"
                 :key="mask.id"
@@ -2054,8 +2287,33 @@ function openApiSettingsMenu() {
           <div class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface-soft p-3.5 text-xs">
             <p class="font-semibold text-theme-accent-deep">$ 即时指令用法（P0）</p>
             <p class="leading-relaxed text-theme-ink-muted">
-              在聊天输入内容中附带 <code class="font-mono font-semibold text-theme-ink">$指令内容</code>（例如 <code class="font-mono">$切换夜景</code> 或 <code class="font-mono">$加快节奏直接进密室</code>），系统会自动将其归入最高优先级 P0 层，在不推翻角色核心人设的前提下即时控制当前剧情走向与氛围。
+              在聊天输入内容中附带 <code class="font-mono font-semibold text-theme-ink">$指令内容</code>（例如 <code class="font-mono">$切换夜景</code> 或 <code class="font-mono">$状态</code>），系统会自动将其归入最高优先级 P0 层，在不推翻角色核心人设的前提下即时控制剧情走向或生成交互面板。
             </p>
+          </div>
+
+          <div v-if="commandPanels.length > 0" class="space-y-2">
+            <p class="text-xs font-semibold text-theme-accent-deep">
+              本卡预设 $指令（点击快速触发）
+            </p>
+            <div class="space-y-1.5">
+              <button
+                v-for="cmd in commandPanels"
+                :key="cmd.id"
+                type="button"
+                class="flex w-full items-start justify-between gap-2 rounded-xl border border-theme-border bg-theme-surface-soft px-3 py-2 text-left text-xs transition-colors hover:bg-theme-tint-hover"
+                @click="showPlayMenu = false; triggerCommandShortcut(cmd.command)"
+              >
+                <div class="min-w-0 flex-1">
+                  <div class="flex items-center gap-2">
+                    <span class="font-mono font-semibold text-theme-accent-deep">{{ cmd.command }}</span>
+                    <span v-if="cmd.timePause" class="text-[10px] text-theme-ink-muted">· 时间静止</span>
+                  </div>
+                  <p v-if="cmd.description" class="mt-0.5 text-[11px] text-theme-ink-muted">
+                    {{ cmd.description }}
+                  </p>
+                </div>
+              </button>
+            </div>
           </div>
 
           <div class="space-y-2">
@@ -2367,10 +2625,10 @@ function openApiSettingsMenu() {
                 <button
                   v-else
                   type="button"
-                  class="min-h-[30px] rounded-lg bg-[#A44A42] px-2 text-[11px] font-medium text-white"
+                  class="min-h-[30px] whitespace-nowrap rounded-lg bg-[#A44A42] px-2 text-[11px] font-medium text-white"
                   @click="deleteBranch(branch.id)"
                 >
-                  删?
+                  确认删
                 </button>
               </template>
             </div>

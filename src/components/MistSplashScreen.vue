@@ -995,7 +995,7 @@ onBeforeUnmount(() => {
   height: 100%;
   overflow: hidden;
   background: #719AE0;
-  opacity: 0;
+  opacity: 1;
   transition: opacity 0.42s ease-out;
   -webkit-user-select: none;
   user-select: none;
@@ -1004,10 +1004,6 @@ onBeforeUnmount(() => {
 
 #mist-living-water.is-custom-bg {
   background: var(--theme-bg, #F9F7F2);
-}
-
-#mist-living-water.alw-revealed {
-  opacity: 1;
 }
 
 #mist-living-water.alw-leaving {
@@ -1022,6 +1018,12 @@ onBeforeUnmount(() => {
   overflow: hidden;
   background: transparent;
   isolation: isolate;
+  opacity: 0;
+  transition: opacity 0.42s ease-out;
+}
+
+#mist-living-water.alw-revealed .alw-screen {
+  opacity: 1;
 }
 
 #mist-living-water .alw-photo,

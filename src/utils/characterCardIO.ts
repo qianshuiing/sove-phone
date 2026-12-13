@@ -1369,6 +1369,8 @@ export interface SimulatorWorldExportSource {
   name: string;
   summary: string;
   authorNote?: string;
+  defaultPlayerCognition?: string;
+  ageRating?: 'all' | '18+';
   styleOutputNote?: string;
   cover: string;
   tags: string[];
@@ -1377,6 +1379,8 @@ export interface SimulatorWorldExportSource {
   alternateGreetings?: string[];
   activeGreetingIndex?: number;
   statusBars: Array<{ id: string; label: string; value: string }>;
+  commandPanels?: SimulatorWorldData['commandPanels'];
+  inventoryItems?: SimulatorWorldData['inventoryItems'];
   systemInstruction: string;
   worldBook: WorldBook;
   extraWorldBookIds?: string[];
@@ -1524,6 +1528,8 @@ export function rawCardToSimulatorWorld(
       name: String(simWorld.name || cardData.name || fallbackName).trim() || fallbackName,
       summary: String(simWorld.summary || cardData.creator_notes || ''),
       authorNote: String(simWorld.authorNote ?? cardData.creator_notes ?? ''),
+      defaultPlayerCognition: String(simWorld.defaultPlayerCognition ?? ''),
+      ageRating: simWorld.ageRating === '18+' ? '18+' : 'all',
       styleOutputNote: String(simWorld.styleOutputNote ?? ''),
       cover: resolvedCover,
       tags: Array.isArray(simWorld.tags)
@@ -1548,6 +1554,41 @@ export function rawCardToSimulatorWorld(
             id: createId(`stat_${idx}`),
             label: String(s?.label || ''),
             value: String(s?.value || ''),
+          }))
+        : [],
+      commandPanels: Array.isArray(simWorld.commandPanels)
+        ? simWorld.commandPanels.map((c: any, idx: number) => ({
+            id: String(c?.id || createId(`cmd_${idx}`)),
+            command: String(c?.command || ''),
+            description: String(c?.description || ''),
+            timePause: Boolean(c?.timePause),
+            ...(typeof c?.outputTemplate === 'string' && c.outputTemplate
+              ? { outputTemplate: c.outputTemplate }
+              : {}),
+          }))
+        : [],
+      inventoryItems: Array.isArray(simWorld.inventoryItems)
+        ? simWorld.inventoryItems.map((item: any, idx: number) => ({
+            id: String(item?.id || createId(`inv_${idx}`)),
+            name: String(item?.name || ''),
+            ...(typeof item?.category === 'string' && item.category
+              ? { category: item.category }
+              : {}),
+            description: String(item?.description || ''),
+            ...(typeof item?.unlockDescription === 'string' && item.unlockDescription
+              ? { unlockDescription: item.unlockDescription }
+              : {}),
+            unlockType:
+              item?.unlockType === 'hidden_round' ||
+              item?.unlockType === 'hidden_condition' ||
+              item?.unlockType === 'ai_trigger'
+                ? item.unlockType
+                : 'initial',
+            ...(typeof item?.unlockRound === 'number' ? { unlockRound: item.unlockRound } : {}),
+            ...(typeof item?.unlockCondition === 'string' && item.unlockCondition
+              ? { unlockCondition: item.unlockCondition }
+              : {}),
+            consumable: Boolean(item?.consumable),
           }))
         : [],
       systemInstruction: String(simWorld.systemInstruction ?? cardData.system_prompt ?? ''),
@@ -1736,6 +1777,8 @@ export function buildSimulatorWorldCardPayload(world: SimulatorWorldExportSource
     name: world.name || '未命名世界',
     summary: world.summary || '',
     authorNote: world.authorNote || '',
+    defaultPlayerCognition: world.defaultPlayerCognition || '',
+    ageRating: world.ageRating === '18+' ? '18+' : 'all',
     styleOutputNote: world.styleOutputNote || '',
     tags: [...world.tags],
     characters: world.characters.map((c) => ({
@@ -1752,6 +1795,12 @@ export function buildSimulatorWorldCardPayload(world: SimulatorWorldExportSource
       label: s.label,
       value: s.value,
     })),
+    commandPanels: Array.isArray(world.commandPanels)
+      ? world.commandPanels.map((c) => ({ ...c }))
+      : [],
+    inventoryItems: Array.isArray(world.inventoryItems)
+      ? world.inventoryItems.map((item) => ({ ...item }))
+      : [],
     systemInstruction: world.systemInstruction || '',
     worldBook: {
       id: world.worldBook.id,

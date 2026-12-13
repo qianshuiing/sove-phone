@@ -5,6 +5,8 @@ import PhoneStatusBar from './components/PhoneStatusBar.vue';
 import BottomNavBar from './components/BottomNavBar.vue';
 import MistSplashScreen from './components/MistSplashScreen.vue';
 import RainGlassSplashScreen from './components/RainGlassSplashScreen.vue';
+import BrandBadgeSplashScreen from './components/BrandBadgeSplashScreen.vue';
+import { getBrandIconOption } from './utils/brandIcons';
 import HomeScreenView from './views/HomeScreenView.vue';
 import ChatAppView from './views/ChatAppView.vue';
 import StoryModeAppView from './views/StoryModeAppView.vue';
@@ -48,6 +50,15 @@ const showSplash = ref(true);
 const activeGlobalTheme = computed(() => store.activeGlobalTheme.value);
 const activeThemePalette = computed(() => store.activeThemePalette.value);
 
+const initialSplashCurtainColor = computed(() => {
+  const s = store.mistSplashSettings.value;
+  if (s.effectId === 'brand_badge' || Boolean(s.wallpaperUrl?.trim())) {
+    return 'var(--theme-bg, #F9F7F2)';
+  }
+  if (s.effectId === 'rain_glass') return '#4d647d';
+  return '#719AE0';
+});
+
 watch(
   activeThemePalette,
   (palette) => {
@@ -68,6 +79,25 @@ watch(
     root.setProperty('--theme-on-accent', palette.onAccent);
   },
   { immediate: true, deep: true }
+);
+
+watch(
+  () => store.mistSplashSettings.value.brandIconId,
+  (iconId) => {
+    const iconMeta = getBrandIconOption(iconId);
+    const favicon = document.getElementById('app-favicon') as HTMLLinkElement | null;
+    if (favicon) {
+      favicon.type = iconMeta.src.startsWith('data:image/svg+xml')
+        ? 'image/svg+xml'
+        : 'image/jpeg';
+      favicon.href = iconMeta.src;
+    }
+    const appleIcon = document.getElementById('app-apple-touch-icon') as HTMLLinkElement | null;
+    if (appleIcon) {
+      appleIcon.href = iconMeta.src;
+    }
+  },
+  { immediate: true }
 );
 
 const scopedGlobalThemeCss = computed(() => {
@@ -244,6 +274,7 @@ function handleOpenMusicPlayer() {
             v-else-if="activeTab === 'home' && activeApp === 'settings'"
             key="app-settings"
             @back="handleBackToHome"
+            @preview-splash="showSplash = true"
           />
           <RegexWorkshopAppView
             v-else-if="activeTab === 'home' && activeApp === 'regex'"
@@ -312,8 +343,18 @@ function handleOpenMusicPlayer() {
         @open-player="handleOpenMusicPlayer"
       />
 
+      <div
+        v-if="showSplash && !store.isStoreHydrated.value"
+        aria-hidden="true"
+        class="absolute inset-0 z-50"
+        :style="{ backgroundColor: initialSplashCurtainColor }"
+      />
       <RainGlassSplashScreen
-        v-if="showSplash && store.mistSplashSettings.value.effectId === 'rain_glass'"
+        v-else-if="showSplash && store.mistSplashSettings.value.effectId === 'rain_glass'"
+        @complete="showSplash = false"
+      />
+      <BrandBadgeSplashScreen
+        v-else-if="showSplash && store.mistSplashSettings.value.effectId === 'brand_badge'"
         @complete="showSplash = false"
       />
       <MistSplashScreen

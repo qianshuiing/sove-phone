@@ -1,6 +1,7 @@
 import { computed, nextTick, ref, watch } from 'vue';
 import type {
   AiSummarySettings,
+  BrandIconId,
   CharacterProfile,
   ChatApiProfile,
   ChatMessage,
@@ -171,8 +172,36 @@ function readStorage<T>(key: string, fallback: T): T {
   }
 }
 
+const SPLASH_BOOT_META_KEY = 'mini_phone_splash_boot_meta_v1';
+
+interface SplashBootMeta {
+  effectId?: MistSplashSettings['effectId'];
+  brandIconId?: BrandIconId;
+  hasWallpaper?: boolean;
+}
+
+function readSplashBootMeta(): SplashBootMeta {
+  return readStorage<SplashBootMeta>(SPLASH_BOOT_META_KEY, {});
+}
+
+function writeSplashBootMeta(settings: MistSplashSettings) {
+  try {
+    window.localStorage.setItem(
+      SPLASH_BOOT_META_KEY,
+      JSON.stringify({
+        effectId: settings.effectId,
+        brandIconId: settings.brandIconId,
+        hasWallpaper: Boolean(settings.wallpaperUrl?.trim()),
+      })
+    );
+  } catch {
+    // ignore storage errors
+  }
+}
+
 let bootInitDone = false;
 let isHydratingFromIdb = false;
+const isStoreHydrated = ref(false);
 const dirtyKeysDuringBoot = new Set<string>();
 
 function writeStorage<T>(key: string, value: T) {
@@ -496,10 +525,16 @@ export const SPLASH_EFFECT_PRESETS: SplashEffectPreset[] = [
     name: '雨打毛玻璃',
     swatchColors: ['#B8C7D6', '#4D647D'],
   },
+  {
+    id: 'brand_badge',
+    name: '小窝徽章欢迎',
+    swatchColors: ['#F9F7F2', '#6E859B'],
+  },
 ];
 
 export const DEFAULT_MIST_SPLASH_SETTINGS: MistSplashSettings = {
   effectId: 'mist_water',
+  brandIconId: 'candle_crow',
   wallpaperUrl: '',
   showText: true,
   introEn: 'TOUCH THE GLASS.',
@@ -517,6 +552,10 @@ export const DEFAULT_MIST_SPLASH_SETTINGS: MistSplashSettings = {
   ],
 };
 
+function normalizeBrandIconId(_raw: unknown): BrandIconId {
+  return DEFAULT_MIST_SPLASH_SETTINGS.brandIconId;
+}
+
 function normalizeMistSplashSettings(
   raw: Partial<MistSplashSettings> | null | undefined
 ): MistSplashSettings {
@@ -526,8 +565,10 @@ function normalizeMistSplashSettings(
   const validEffect = SPLASH_EFFECT_PRESETS.some((item) => item.id === raw?.effectId)
     ? raw!.effectId!
     : DEFAULT_MIST_SPLASH_SETTINGS.effectId;
+  const validBrandIcon = normalizeBrandIconId(raw?.brandIconId);
   return {
     effectId: validEffect,
+    brandIconId: validBrandIcon,
     wallpaperUrl: typeof raw?.wallpaperUrl === 'string' ? raw.wallpaperUrl : '',
     showText:
       typeof raw?.showText === 'boolean'
@@ -554,9 +595,19 @@ function normalizeMistSplashSettings(
 }
 
 const mistSplashSettings = ref<MistSplashSettings>(
-  normalizeMistSplashSettings(
-    readStorage<Partial<MistSplashSettings>>(STORAGE_KEYS.mistSplashSettings, {})
-  )
+  (() => {
+    const rawLocal = readStorage<Partial<MistSplashSettings> | null>(
+      STORAGE_KEYS.mistSplashSettings,
+      null
+    );
+    const bootMeta = readSplashBootMeta();
+    return normalizeMistSplashSettings(
+      rawLocal ?? {
+        effectId: bootMeta.effectId,
+        brandIconId: bootMeta.brandIconId,
+      }
+    );
+  })()
 );
 
 export const DESKTOP_COLS = 4;
@@ -1157,9 +1208,14 @@ watch(chatThemes, (val) => writeStorage(STORAGE_KEYS.chatThemes, val), { deep: t
 watch(chatThemeByChar, (val) => writeStorage(STORAGE_KEYS.chatThemeByChar, val), { deep: true });
 watch(customWidgets, (val) => writeStorage(STORAGE_KEYS.customWidgets, val), { deep: true });
 watch(customAppIcons, (val) => writeStorage(STORAGE_KEYS.customAppIcons, val), { deep: true });
-watch(mistSplashSettings, (val) => writeStorage(STORAGE_KEYS.mistSplashSettings, val), {
-  deep: true,
-});
+watch(
+  mistSplashSettings,
+  (val) => {
+    writeStorage(STORAGE_KEYS.mistSplashSettings, val);
+    writeSplashBootMeta(val);
+  },
+  { deep: true }
+);
 watch(desktopPages, (val) => writeStorage(STORAGE_KEYS.desktopPages, val), { deep: true });
 watch(timeSettings, (val) => writeStorage(STORAGE_KEYS.timeSettings, val), { deep: true });
 watch(userMasks, (val) => writeStorage(STORAGE_KEYS.userMasks, val), { deep: true });
@@ -1477,9 +1533,13 @@ export async function hydrateAppStoreFromIdb(options?: { forceReload?: boolean }
     if (canApply(STORAGE_KEYS.mistSplashSettings)) {
       const parsed = parseJsonSafe<Partial<MistSplashSettings>>(entries[STORAGE_KEYS.mistSplashSettings]);
       if (parsed && typeof parsed === 'object') {
-        mistSplashSettings.value = normalizeMistSplashSettings(parsed);
+        const normalized = normalizeMistSplashSettings(parsed);
+        mistSplashSettings.value = normalized;
+        writeSplashBootMeta(normalized);
       } else if (forceReload) {
-        mistSplashSettings.value = normalizeMistSplashSettings({});
+        const reset = normalizeMistSplashSettings({});
+        mistSplashSettings.value = reset;
+        writeSplashBootMeta(reset);
       }
     }
     if (canApply(STORAGE_KEYS.desktopPages)) {
@@ -1647,6 +1707,7 @@ export async function hydrateAppStoreFromIdb(options?: { forceReload?: boolean }
     await nextTick();
   } finally {
     isHydratingFromIdb = false;
+    isStoreHydrated.value = true;
   }
 
   pruneOversizedLocalStorageMirrors(allAppKeys);
@@ -5090,6 +5151,7 @@ export function useAppStore() {
   }
 
   return {
+    isStoreHydrated,
     storageAlert,
     storageMetrics,
     dismissStorageAlert,

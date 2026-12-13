@@ -48,6 +48,8 @@ const ctaLabel = computed(() => {
 
 const builtInWbCount = computed(() => props.world.worldBook?.entries?.length ?? 0);
 const greetingCount = computed(() => 1 + (props.world.alternateGreetings?.length ?? 0));
+const inventoryCount = computed(() => props.world.inventoryItems?.length ?? 0);
+const commandCount = computed(() => props.world.commandPanels?.length ?? 0);
 </script>
 
 <template>
@@ -106,11 +108,21 @@ const greetingCount = computed(() => 1 + (props.world.alternateGreetings?.length
             {{ world.name || '未命名世界' }}
           </h1>
           <p class="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] font-medium text-white/80 tabular-nums">
-            <span v-if="world.tags.length > 0">{{ world.tags.slice(0, 4).join(' · ') }}</span>
+            <span v-if="world.ageRating === '18+'" class="font-semibold text-amber-300">18+</span>
+            <span v-if="world.ageRating === '18+'" class="opacity-50">·</span>
+            <span v-if="world.tags.length > 0">{{ world.tags.slice(0, 6).join(' · ') }}</span>
             <span v-if="world.tags.length > 0" class="opacity-50">/</span>
             <span>开场 {{ greetingCount }}</span>
             <span class="opacity-50">·</span>
             <span>分支 {{ Math.max(1, branches.length) }}</span>
+            <template v-if="inventoryCount > 0">
+              <span class="opacity-50">·</span>
+              <span>物品 {{ inventoryCount }}</span>
+            </template>
+            <template v-if="commandCount > 0">
+              <span class="opacity-50">·</span>
+              <span>指令 {{ commandCount }}</span>
+            </template>
             <span v-if="world.antiLeak !== false" class="inline-flex items-center gap-0.5 text-emerald-300">
               <ShieldCheck :size="11" />
               <span>防套取</span>
@@ -142,6 +154,19 @@ const greetingCount = computed(() => 1 + (props.world.alternateGreetings?.length
           </h2>
           <p class="whitespace-pre-wrap text-[13px] leading-relaxed text-theme-ink">
             {{ world.summary.trim() }}
+          </p>
+        </section>
+
+        <!-- 默认玩家身份 / 认知 -->
+        <section
+          v-if="world.defaultPlayerCognition?.trim()"
+          class="rounded-2xl border border-theme-border bg-theme-surface-soft px-3.5 py-3"
+        >
+          <h2 class="text-xs font-semibold text-theme-accent-deep">
+            默认玩家认知（未戴面具时）
+          </h2>
+          <p class="mt-1.5 whitespace-pre-wrap text-xs leading-relaxed text-theme-ink-muted">
+            {{ world.defaultPlayerCognition.trim() }}
           </p>
         </section>
 

@@ -1329,7 +1329,7 @@ onBeforeUnmount(() => {
   height: 100%;
   overflow: hidden;
   background: #4d647d;
-  opacity: 0;
+  opacity: 1;
   transition: opacity 0.42s ease-out;
   -webkit-user-select: none;
   user-select: none;
@@ -1338,10 +1338,6 @@ onBeforeUnmount(() => {
 
 #rain-glass-splash.is-custom-bg {
   background: var(--theme-bg, #f9f7f2);
-}
-
-#rain-glass-splash.rg-revealed {
-  opacity: 1;
 }
 
 #rain-glass-splash.rg-leaving {
@@ -1356,6 +1352,12 @@ onBeforeUnmount(() => {
   overflow: hidden;
   background: transparent;
   isolation: isolate;
+  opacity: 0;
+  transition: opacity 0.42s ease-out;
+}
+
+#rain-glass-splash.rg-revealed .rg-screen {
+  opacity: 1;
 }
 
 #rain-glass-splash .rg-photo,

@@ -1,25 +1,38 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { computed, ref } from 'vue';
 import {
+  ChevronDown,
   ChevronLeft,
+  ChevronUp,
   FileUp,
   ImagePlus,
+  Package,
   Plus,
+  Sparkles,
   Trash2,
   User,
   X,
 } from 'lucide-vue-next';
 import { createId, useAppStore } from '../composables/useAppStore';
 import type {
-  CharacterCard,
+  SimulatorCommandPreset,
+  SimulatorInventoryItem,
   SimulatorStatusItem,
   SimulatorWorldData,
   SimulatorWorldNpc,
   StRegexScript,
-  WorldBook,
   WorldBookEntry,
 } from '../types/models';
 import { importSillyTavernWorldBookFile } from '../utils/characterCardIO';
+import {
+  estimateApproximateTokens,
+  MUFY_CHARACTER_TEMPLATES,
+  MUFY_DEFAULT_COMMANDS,
+  MUFY_HTML_PANEL_TEMPLATES,
+  MUFY_OPENING_SNIPPETS,
+  MUFY_PLOT_TEMPLATES,
+  MUFY_PRESET_REGEX_SCRIPTS,
+} from '../utils/mufySimulatorTemplates';
 
 export type { SimulatorStatusItem, SimulatorWorldData, SimulatorWorldNpc };
 
@@ -28,6 +41,7 @@ type EditorSectionId =
   | 'characters'
   | 'opening'
   | 'status'
+  | 'inventory'
   | 'instruction'
   | 'worldbook'
   | 'rules';
@@ -41,9 +55,7 @@ const emit = defineEmits<{
   (e: 'save', world: SimulatorWorldData): void;
 }>();
 
-const {
-  worldBooks,
-} = useAppStore();
+const { worldBooks } = useAppStore();
 
 function cloneRegexScript(script: StRegexScript): StRegexScript {
   return {
@@ -59,6 +71,8 @@ function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
     name: source.name,
     summary: source.summary,
     authorNote: source.authorNote || '',
+    defaultPlayerCognition: source.defaultPlayerCognition || '',
+    ageRating: source.ageRating === '18+' ? '18+' : 'all',
     styleOutputNote: source.styleOutputNote || '',
     cover: source.cover,
     tags: [...source.tags],
@@ -69,6 +83,12 @@ function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
       : [],
     activeGreetingIndex: typeof source.activeGreetingIndex === 'number' ? source.activeGreetingIndex : 0,
     statusBars: source.statusBars.map((s) => ({ ...s })),
+    commandPanels: Array.isArray(source.commandPanels)
+      ? source.commandPanels.map((p) => ({ ...p }))
+      : [],
+    inventoryItems: Array.isArray(source.inventoryItems)
+      ? source.inventoryItems.map((i) => ({ ...i }))
+      : [],
     systemInstruction: source.systemInstruction,
     worldBook: {
       id: source.worldBook.id,
@@ -102,6 +122,7 @@ function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
 const draft = ref<SimulatorWorldData>(cloneWorld(props.initialWorld));
 const activeSection = ref<EditorSectionId>('basic');
 const newTagInput = ref('');
+const tagErrorMsg = ref('');
 const newWbTagInput = ref('');
 const wbKeyInputs = ref<Record<string, string>>({});
 const wbSecondaryInputs = ref<Record<string, string>>({});
@@ -109,16 +130,36 @@ const wbImportError = ref('');
 const wbImportNotice = ref('');
 const coverFileInput = ref<HTMLInputElement | null>(null);
 const wbFileInput = ref<HTMLInputElement | null>(null);
+const expandedCommandTemplates = ref<Record<string, boolean>>({});
+const editingRegexIds = ref<Record<string, boolean>>({});
 
 const SECTIONS: { id: EditorSectionId; label: string; secondary?: boolean }[] = [
   { id: 'basic', label: '基本信息' },
   { id: 'characters', label: '角色' },
   { id: 'opening', label: '开局设定' },
-  { id: 'status', label: '状态栏' },
-  { id: 'instruction', label: '系统指令' },
-  { id: 'worldbook', label: '世界书' },
+  { id: 'status', label: '状态与指令' },
+  { id: 'inventory', label: '物品栏' },
+  { id: 'instruction', label: '文风与情节' },
+  { id: 'worldbook', label: '资料库/世界书' },
   { id: 'rules', label: '输赢规则', secondary: true },
 ];
+
+// Mufy 5000-Token Budget Estimation
+const estimatedCoreAndWorldTokens = computed(() => {
+  const parts = [
+    draft.value.name,
+    draft.value.summary,
+    draft.value.defaultPlayerCognition || '',
+    draft.value.styleOutputNote || '',
+    draft.value.systemInstruction,
+    draft.value.winLossRules,
+    ...draft.value.characters.map((c) => `${c.name}\n${c.description}`),
+    ...draft.value.worldBook.entries
+      .filter((e) => e.enabled)
+      .map((e) => `${e.title}\n${e.content}`),
+  ];
+  return estimateApproximateTokens(parts.join('\n'));
+});
 
 function createUid(prefix: string): string {
   return `${prefix}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
@@ -154,8 +195,16 @@ function handleCoverFileChange(event: Event) {
 }
 
 function addTag() {
+  tagErrorMsg.value = '';
   const value = newTagInput.value.trim();
   if (!value) return;
+  if (/[\/／,，、。!！?？;；]/.test(value)) {
+    tagErrorMsg.value = '标签中建议不要包含斜杠或标点符号，以免影响筛选匹配';
+  }
+  if (draft.value.tags.length >= 6) {
+    tagErrorMsg.value = 'Mufy 规范建议最多保留 6 个核心标签';
+    return;
+  }
   if (!draft.value.tags.includes(value)) {
     draft.value.tags.push(value);
   }
@@ -163,9 +212,13 @@ function addTag() {
 }
 
 function removeTag(tag: string) {
+  tagErrorMsg.value = '';
   draft.value.tags = draft.value.tags.filter((t) => t !== tag);
 }
 
+// ==========================================
+// 角色 & Mufy 角色骨架插入
+// ==========================================
 function addCharacter() {
   draft.value.characters.push({
     id: createUid('npc'),
@@ -178,6 +231,37 @@ function removeCharacter(id: string) {
   draft.value.characters = draft.value.characters.filter((c) => c.id !== id);
 }
 
+function appendCharacterTemplate(npc: SimulatorWorldNpc, templateContent: string) {
+  const cur = npc.description.trim();
+  npc.description = cur ? `${cur}\n\n${templateContent}` : templateContent;
+}
+
+// ==========================================
+// 开局语法 & HTML 模板快捷插入
+// ==========================================
+function appendToOpening(snippet: string) {
+  const cur = draft.value.openingSetting.trim();
+  draft.value.openingSetting = cur ? `${cur}\n\n${snippet}` : snippet;
+}
+
+function addAlternateGreeting() {
+  if (!Array.isArray(draft.value.alternateGreetings)) {
+    draft.value.alternateGreetings = [];
+  }
+  draft.value.alternateGreetings.push('');
+}
+
+function removeAlternateGreeting(idx: number) {
+  if (!Array.isArray(draft.value.alternateGreetings)) return;
+  draft.value.alternateGreetings.splice(idx, 1);
+  if ((draft.value.activeGreetingIndex ?? 0) > draft.value.alternateGreetings.length) {
+    draft.value.activeGreetingIndex = 0;
+  }
+}
+
+// ==========================================
+// 状态栏 & $指令面板
+// ==========================================
 function addStatusItem() {
   draft.value.statusBars.push({
     id: createUid('stat'),
@@ -190,6 +274,141 @@ function removeStatusItem(id: string) {
   draft.value.statusBars = draft.value.statusBars.filter((s) => s.id !== id);
 }
 
+function ensureCommandPanels(): SimulatorCommandPreset[] {
+  if (!Array.isArray(draft.value.commandPanels)) {
+    draft.value.commandPanels = [];
+  }
+  return draft.value.commandPanels;
+}
+
+function addEmptyCommandPanel() {
+  const list = ensureCommandPanels();
+  const id = createUid('cmd');
+  list.push({
+    id,
+    command: '$新指令',
+    description: '',
+    timePause: false,
+    outputTemplate: '',
+  });
+  expandedCommandTemplates.value[id] = true;
+}
+
+function addDefaultCommandPreset(preset: Omit<SimulatorCommandPreset, 'id'>) {
+  const list = ensureCommandPanels();
+  const exists = list.some(
+    (c) => c.command.trim().toLowerCase() === preset.command.trim().toLowerCase()
+  );
+  if (exists) return;
+  list.push({
+    id: createUid('cmd'),
+    ...preset,
+  });
+}
+
+function removeCommandPanel(id: string) {
+  draft.value.commandPanels = ensureCommandPanels().filter((c) => c.id !== id);
+}
+
+function applyHtmlTemplateToCommand(cmd: SimulatorCommandPreset, htmlTpl: string) {
+  cmd.outputTemplate = htmlTpl;
+  expandedCommandTemplates.value[cmd.id] = true;
+}
+
+// ==========================================
+// 物品栏管理
+// ==========================================
+function ensureInventoryItems(): SimulatorInventoryItem[] {
+  if (!Array.isArray(draft.value.inventoryItems)) {
+    draft.value.inventoryItems = [];
+  }
+  return draft.value.inventoryItems;
+}
+
+function addInventoryItem() {
+  ensureInventoryItems().push({
+    id: createUid('item'),
+    name: '',
+    category: '信物',
+    description: '',
+    unlockDescription: '',
+    unlockType: 'initial',
+    unlockRound: 3,
+    unlockCondition: '',
+  });
+}
+
+function removeInventoryItem(id: string) {
+  draft.value.inventoryItems = ensureInventoryItems().filter((i) => i.id !== id);
+}
+
+// ==========================================
+// 文风 / 情节指令 / 正则管理
+// ==========================================
+function appendStyleTemplate(snippet: string) {
+  const cur = (draft.value.styleOutputNote || '').trim();
+  draft.value.styleOutputNote = cur ? `${cur}\n\n${snippet}` : snippet;
+}
+
+function appendPlotTemplate(snippet: string) {
+  const cur = draft.value.systemInstruction.trim();
+  draft.value.systemInstruction = cur ? `${cur}\n\n${snippet}` : snippet;
+}
+
+function ensureRegexList(): StRegexScript[] {
+  if (!Array.isArray(draft.value.regexScripts)) {
+    draft.value.regexScripts = [];
+  }
+  return draft.value.regexScripts;
+}
+
+function addCustomRegexScript() {
+  const list = ensureRegexList();
+  const id = createUid('rx');
+  list.push({
+    id,
+    scriptName: '自定义美化规则',
+    findRegex: '',
+    replaceString: '',
+    trimStrings: [],
+    placement: [2],
+    disabled: false,
+    markdownOnly: false,
+    promptOnly: false,
+    runOnEdit: false,
+    substituteRegex: 0,
+  });
+  editingRegexIds.value[id] = true;
+}
+
+function addMufyRegexPresets() {
+  const list = ensureRegexList();
+  for (const preset of MUFY_PRESET_REGEX_SCRIPTS) {
+    if (!list.some((r) => r.scriptName === preset.scriptName)) {
+      list.push({
+        id: createUid('rx'),
+        ...preset,
+        trimStrings: [...preset.trimStrings],
+        placement: [...preset.placement],
+      });
+    }
+  }
+}
+
+function toggleRegexScript(idx: number) {
+  const list = draft.value.regexScripts;
+  if (!list || !list[idx]) return;
+  list[idx].disabled = !list[idx].disabled;
+}
+
+function removeRegexScript(idx: number) {
+  if (!Array.isArray(draft.value.regexScripts)) return;
+  draft.value.regexScripts.splice(idx, 1);
+}
+
+// ==========================================
+// 世界书操作
+// ==========================================
 function addWorldBookTag() {
   const value = newWbTagInput.value.trim();
   if (!value) return;
@@ -265,38 +484,12 @@ async function handleImportWorldBookFile(event: Event) {
     }
     draft.value.worldBook.entries.push(...imported.entries);
     draft.value.worldBook.updatedAt = Date.now();
-    wbImportNotice.value = `已导入 ${imported.entries.length} 条酒馆世界书条目（仅保存在当前模拟器卡片内）`;
+    wbImportNotice.value = `已导入 ${imported.entries.length} 条世界书条目（仅保存在当前世界卡内）`;
   } catch (err) {
-    wbImportError.value = err instanceof Error ? err.message : '导入酒馆世界书失败';
+    wbImportError.value = err instanceof Error ? err.message : '导入世界书失败';
   } finally {
     input.value = '';
   }
-}
-
-function addAlternateGreeting() {
-  if (!Array.isArray(draft.value.alternateGreetings)) {
-    draft.value.alternateGreetings = [];
-  }
-  draft.value.alternateGreetings.push('');
-}
-
-function removeAlternateGreeting(idx: number) {
-  if (!Array.isArray(draft.value.alternateGreetings)) return;
-  draft.value.alternateGreetings.splice(idx, 1);
-  if ((draft.value.activeGreetingIndex ?? 0) > draft.value.alternateGreetings.length) {
-    draft.value.activeGreetingIndex = 0;
-  }
-}
-
-function toggleRegexScript(idx: number) {
-  const list = draft.value.regexScripts;
-  if (!list || !list[idx]) return;
-  list[idx].disabled = !list[idx].disabled;
-}
-
-function removeRegexScript(idx: number) {
-  if (!Array.isArray(draft.value.regexScripts)) return;
-  draft.value.regexScripts.splice(idx, 1);
 }
 
 function handleSave() {
@@ -305,6 +498,17 @@ function handleSave() {
     draft.value.alternateGreetings = draft.value.alternateGreetings
       .map((g) => g.trim())
       .filter(Boolean);
+  }
+  if (Array.isArray(draft.value.commandPanels)) {
+    draft.value.commandPanels = draft.value.commandPanels
+      .map((c) => ({
+        ...c,
+        command: c.command.trim().startsWith('$') ? c.command.trim() : `$${c.command.trim()}`,
+      }))
+      .filter((c) => c.command.length > 1);
+  }
+  if (Array.isArray(draft.value.inventoryItems)) {
+    draft.value.inventoryItems = draft.value.inventoryItems.filter((i) => i.name.trim().length > 0);
   }
   emit('save', cloneWorld(draft.value));
 }
@@ -316,10 +520,10 @@ function handleSave() {
     class="absolute inset-0 z-40 flex flex-col bg-theme-bg text-theme-ink"
   >
     <!-- Top Header -->
-    <header class="flex h-11 shrink-0 items-center justify-between border-b border-theme-border bg-theme-bg px-3">
+    <header class="flex h-12 shrink-0 items-center justify-between border-b border-theme-border bg-theme-bg px-3">
       <button
         type="button"
-        class="flex min-h-[36px] items-center gap-1 rounded-xl px-2 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover active:scale-95"
+        class="flex min-h-[40px] items-center gap-1 rounded-xl px-2 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover active:scale-95"
         @click="emit('back')"
       >
         <ChevronLeft :size="16" />
@@ -327,12 +531,12 @@ function handleSave() {
       </button>
 
       <h1 class="text-sm font-semibold text-theme-ink">
-        编辑世界
+        世界与角色建卡编辑
       </h1>
 
       <button
         type="button"
-        class="flex min-h-[32px] items-center rounded-xl bg-theme-accent-deep px-3 text-xs font-medium text-theme-on-accent transition-colors hover:bg-theme-accent-deep active:scale-95"
+        class="flex min-h-[36px] items-center rounded-xl bg-theme-accent-deep px-3.5 text-xs font-semibold text-theme-on-accent transition-transform active:scale-95"
         @click="handleSave"
       >
         保存
@@ -348,7 +552,7 @@ function handleSave() {
         v-for="sec in SECTIONS"
         :key="sec.id"
         type="button"
-        class="shrink-0 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-medium transition-colors"
+        class="min-h-[34px] shrink-0 whitespace-nowrap rounded-xl px-2.5 text-xs font-medium transition-colors"
         :class="
           activeSection === sec.id
             ? 'bg-theme-accent-deep text-theme-on-accent'
@@ -363,20 +567,19 @@ function handleSave() {
     </nav>
 
     <!-- Main Form Area -->
-    <div class="flex-1 overflow-y-auto px-4 pb-16 pt-3">
+    <div class="flex-1 overflow-y-auto px-4 pb-20 pt-3">
       <!-- 1. 基本信息 -->
       <div v-if="activeSection === 'basic'" class="space-y-4">
-        <!-- 展示（类似单人头像） -->
         <div>
           <label class="block text-xs font-medium text-theme-accent-deep">
-            展示（类似单人头像）
+            卡片封面图（推荐 3:4 或 9:16 竖版比例）
           </label>
           <div class="mt-2 flex items-center gap-3">
-            <div class="relative flex h-20 w-20 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-theme-border bg-theme-surface-soft text-theme-accent">
+            <div class="relative flex h-24 w-[72px] shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-theme-border bg-theme-surface-soft text-theme-accent">
               <img
                 v-if="draft.cover"
                 :src="draft.cover"
-                alt="世界展示图"
+                alt="世界封面图"
                 class="h-full w-full object-cover"
               />
               <User v-else :size="28" :stroke-width="1.6" />
@@ -393,7 +596,7 @@ function handleSave() {
               <div class="flex items-center gap-1.5">
                 <button
                   type="button"
-                  class="flex min-h-[34px] items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+                  class="flex min-h-[36px] items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
                   @click="coverFileInput?.click()"
                 >
                   <ImagePlus :size="14" />
@@ -402,7 +605,7 @@ function handleSave() {
                 <button
                   v-if="draft.cover"
                   type="button"
-                  class="flex min-h-[34px] items-center rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs text-theme-ink-muted hover:bg-theme-tint-hover"
+                  class="flex min-h-[36px] items-center rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs text-theme-ink-muted hover:bg-theme-tint-hover"
                   @click="draft.cover = ''"
                 >
                   清除
@@ -412,53 +615,86 @@ function handleSave() {
                 v-model="draft.cover"
                 type="url"
                 placeholder="或粘贴图片链接..."
-                class="min-h-[34px] w-full rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                class="min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
               />
             </div>
           </div>
         </div>
 
-        <!-- 世界名称 -->
         <div>
           <label class="block text-xs font-medium text-theme-accent-deep">
-            世界名称
+            世界 / 角色卡名称
           </label>
           <input
             v-model="draft.name"
             type="text"
-            placeholder="输入世界名称..."
-            class="mt-1.5 min-h-[40px] w-full rounded-xl border border-theme-border bg-theme-surface-soft px-3 text-sm text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+            placeholder="输入世界或核心角色名称..."
+            class="mt-1.5 min-h-[42px] w-full rounded-xl border border-theme-border bg-theme-surface-soft px-3 text-sm text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
         </div>
 
-        <!-- 简介 -->
         <div>
           <label class="block text-xs font-medium text-theme-accent-deep">
-            简介
+            简介（简短有力，展示在卡片详情页）
           </label>
           <textarea
             v-model="draft.summary"
-            rows="4"
-            placeholder="输入世界简介..."
+            rows="3"
+            placeholder="一句话概括世界核心悬念或角色第一印象..."
             class="mt-1.5 w-full rounded-xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
         </div>
 
-        <!-- 作者寄语 / 游玩提示 -->
         <div>
           <label class="block text-xs font-medium text-theme-accent-deep">
-            作者寄语 / 游玩提示（详情页与开局可见，不参与提示词）
+            默认玩家认知（未佩戴玩家面具时，角色对你的默认身份定位）
           </label>
           <textarea
-            v-model="draft.authorNote"
+            v-model="draft.defaultPlayerCognition"
             rows="3"
-            placeholder="例如：游玩注意事项、推荐人称、背景说明..."
+            placeholder="例如：你是雨夜误入旧书店的旅人，身上带着一把生锈的铜钥匙。若玩家在游玩时选择了个人面具，则会自动覆盖此默认认知。"
             class="mt-1.5 w-full rounded-xl border border-theme-border bg-theme-surface-soft p-3 text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
         </div>
 
+        <div>
+          <label class="block text-xs font-medium text-theme-accent-deep">
+            作者的话 / 游玩建议（推荐适配模型、玩法提示，不占提示词额度）
+          </label>
+          <textarea
+            v-model="draft.authorNote"
+            rows="3"
+            placeholder="例如：推荐使用细腻长文模型游玩，支持 $状态 / $论坛 等指令..."
+            class="mt-1.5 w-full rounded-xl border border-theme-border bg-theme-surface-soft p-3 text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+          />
+        </div>
+
+        <!-- 无限制 / 成人内容标识 -->
+        <div class="flex min-h-[46px] items-center justify-between gap-3 rounded-xl border border-theme-border bg-theme-surface-soft px-3 py-2">
+          <div>
+            <p class="text-xs font-medium text-theme-ink">无限制 / 非公开内容标记</p>
+            <p class="text-[11px] text-theme-ink-muted">
+              含暗黑冲突或 18+ 成人向设定的卡片可开启此标识（需确保角色已成年）。
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="draft.ageRating === '18+'"
+            aria-label="无限制内容开关"
+            class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200"
+            :class="draft.ageRating === '18+' ? 'bg-theme-accent-deep' : 'bg-theme-border'"
+            @click="draft.ageRating = draft.ageRating === '18+' ? 'all' : '18+'"
+          >
+            <span
+              class="pointer-events-none inline-block h-5 w-5 rounded-full bg-theme-bg shadow-xs transition-transform duration-200"
+              :class="draft.ageRating === '18+' ? 'translate-x-5' : 'translate-x-0'"
+            />
+          </button>
+        </div>
+
         <!-- 防套取设定保护 -->
-        <div class="flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-theme-border bg-theme-surface-soft px-3 py-2">
+        <div class="flex min-h-[46px] items-center justify-between gap-3 rounded-xl border border-theme-border bg-theme-surface-soft px-3 py-2">
           <div>
             <p class="text-xs font-medium text-theme-ink">防套取设定保护</p>
             <p class="text-[11px] text-theme-ink-muted">
@@ -470,7 +706,7 @@ function handleSave() {
             role="switch"
             :aria-checked="draft.antiLeak !== false"
             aria-label="防套取设定保护"
-            class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 ease-out"
+            class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200"
             :class="draft.antiLeak !== false ? 'bg-theme-accent' : 'bg-theme-border'"
             @click="draft.antiLeak = draft.antiLeak === false"
           >
@@ -483,14 +719,17 @@ function handleSave() {
 
         <!-- 标签 -->
         <div>
-          <label class="block text-xs font-medium text-theme-accent-deep">
-            标签
-          </label>
+          <div class="flex items-center justify-between">
+            <label class="block text-xs font-medium text-theme-accent-deep">
+              标签（最多 6 个 · 勿使用斜杠等标点）
+            </label>
+            <span class="text-[11px] tabular-nums text-theme-ink-muted">{{ draft.tags.length }}/6</span>
+          </div>
           <div class="mt-1.5 flex gap-2">
             <input
               v-model="newTagInput"
               type="text"
-              placeholder="输入标签后添加..."
+              placeholder="如：现代都市、慢热、救赎..."
               class="min-h-[38px] min-w-0 flex-1 rounded-xl border border-theme-border bg-theme-surface-soft px-3 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
               @keydown.enter.prevent="addTag"
             />
@@ -502,6 +741,7 @@ function handleSave() {
               添加
             </button>
           </div>
+          <p v-if="tagErrorMsg" class="mt-1 text-[11px] text-[#A44A42]">{{ tagErrorMsg }}</p>
 
           <div v-if="draft.tags.length > 0" class="mt-2.5 flex flex-wrap gap-1.5">
             <span
@@ -523,15 +763,15 @@ function handleSave() {
         </div>
       </div>
 
-      <!-- 2. 角色 -->
+      <!-- 2. 角色（带 Mufy 人物骨架模板插入） -->
       <div v-else-if="activeSection === 'characters'" class="space-y-3">
         <div class="flex items-center justify-between gap-2">
           <p class="text-xs text-theme-ink-muted">
-            添加主要的 NPC 角色，方便 AI 了解并进行角色扮演。
+            添加核心角色与 NPC；可一键插入 Mufy 分层人设骨架。
           </p>
           <button
             type="button"
-            class="flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl bg-theme-accent-deep px-3 text-xs font-medium text-theme-on-accent hover:bg-theme-accent-deep"
+            class="flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-theme-accent-deep px-3 text-xs font-medium text-theme-on-accent"
             @click="addCharacter"
           >
             <Plus :size="14" />
@@ -543,14 +783,14 @@ function handleSave() {
           v-if="draft.characters.length === 0"
           class="rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-4 py-8 text-center text-xs text-theme-ink-muted"
         >
-          暂无 NPC 角色，点击右上角「添加角色」创建。
+          暂无角色设定，点击右上角「添加角色」开始塑造人物灵魂。
         </div>
 
         <div v-else class="space-y-3">
           <div
             v-for="(npc, idx) in draft.characters"
             :key="npc.id"
-            class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface-soft p-3"
+            class="space-y-2.5 rounded-2xl border border-theme-border bg-theme-surface-soft p-3"
           >
             <div class="flex items-center justify-between gap-2">
               <span class="text-xs font-semibold text-theme-accent-deep">
@@ -559,38 +799,86 @@ function handleSave() {
               <button
                 type="button"
                 aria-label="删除角色"
-                class="flex h-7 w-7 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover hover:text-[#A44A42]"
+                class="flex h-8 w-8 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover hover:text-[#A44A42]"
                 @click="removeCharacter(npc.id)"
               >
                 <Trash2 :size="14" />
               </button>
             </div>
+
             <input
               v-model="npc.name"
               type="text"
-              placeholder="角色名称..."
+              placeholder="角色名称（支持多个称呼用/标注）..."
               class="min-h-[38px] w-full rounded-xl border border-theme-border bg-theme-bg px-3 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
             />
+
+            <!-- Mufy 骨架快捷插入 -->
+            <div class="flex flex-wrap items-center gap-1.5">
+              <span class="flex items-center gap-1 text-[11px] font-medium text-theme-ink-muted">
+                <Sparkles :size="11" />
+                <span>插入Mufy结构：</span>
+              </span>
+              <button
+                v-for="tpl in MUFY_CHARACTER_TEMPLATES"
+                :key="tpl.id"
+                type="button"
+                :title="tpl.subtitle"
+                class="min-h-[28px] rounded-lg border border-theme-border bg-theme-bg px-2 text-[11px] font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint"
+                @click="appendCharacterTemplate(npc, tpl.content)"
+              >
+                + {{ tpl.title.replace(/（.*?）/, '') }}
+              </button>
+            </div>
+
             <textarea
               v-model="npc.description"
-              rows="3"
-              placeholder="角色设定、性格、身份与关系说明..."
+              rows="7"
+              placeholder="填写角色年龄、物理存在感、语言指纹（口头禅/禁用词）、心理反差与关系阶段反应..."
               class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
             />
           </div>
         </div>
       </div>
 
-      <!-- 3. 开局设定（含备选开场白） -->
+      <!-- 3. 开局设定（含 Mufy 语法标签 & HTML 代码模板快捷插入） -->
       <div v-else-if="activeSection === 'opening'" class="space-y-4">
+        <div class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface-soft p-3">
+          <p class="text-xs font-semibold text-theme-accent-deep">
+            Mufy 开场语法与可视化卡片快捷插入（将追加到默认开场白）
+          </p>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="snip in MUFY_OPENING_SNIPPETS"
+              :key="snip.id"
+              type="button"
+              :title="snip.subtitle"
+              class="min-h-[30px] rounded-lg border border-theme-border bg-theme-bg px-2.5 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint"
+              @click="appendToOpening(snip.content)"
+            >
+              + {{ snip.title }}
+            </button>
+            <button
+              v-for="htmlTpl in MUFY_HTML_PANEL_TEMPLATES"
+              :key="htmlTpl.id"
+              type="button"
+              :title="htmlTpl.subtitle"
+              class="min-h-[30px] rounded-lg border border-theme-border bg-theme-tint px-2.5 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="appendToOpening(htmlTpl.content)"
+            >
+              + {{ htmlTpl.title }}
+            </button>
+          </div>
+        </div>
+
         <div class="space-y-2">
           <label class="block text-xs font-medium text-theme-accent-deep">
-            默认开场白（first_mes）
+            默认开场白（first_mes · 支持 &lt;scenario&gt; / &lt;message&gt; / &lt;system&gt; / ```html / ```svg）
           </label>
           <textarea
             v-model="draft.openingSetting"
-            rows="8"
-            placeholder="输入世界开局时的情景、地点与开场设定..."
+            rows="9"
+            placeholder="输入开场情景、角色第一句台词或完整 ```html 美化开场设计..."
             class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
         </div>
@@ -599,15 +887,15 @@ function handleSave() {
           <div class="flex items-center justify-between gap-2">
             <div>
               <p class="text-xs font-medium text-theme-accent-deep">
-                备选开场白（{{ draft.alternateGreetings?.length ?? 0 }}）
+                多开局分支 / 备选开场白（{{ draft.alternateGreetings?.length ?? 0 }}）
               </p>
               <p class="text-[11px] text-theme-ink-muted">
-                可在游玩界面随时切换不同开局分支。
+                玩家可在开局头部左右切换不同开局剧本，提升重开可玩性。
               </p>
             </div>
             <button
               type="button"
-              class="flex min-h-[32px] shrink-0 items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-2.5 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              class="flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-2.5 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
               @click="addAlternateGreeting"
             >
               <Plus :size="13" />
@@ -648,116 +936,400 @@ function handleSave() {
         </div>
       </div>
 
-      <!-- 4. 状态栏 -->
-      <div v-else-if="activeSection === 'status'" class="space-y-3">
-        <div class="flex items-center justify-between gap-2">
-          <p class="text-xs text-theme-ink-muted">
-            按需求添加状态栏项目。
-          </p>
-          <button
-            type="button"
-            class="flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl bg-theme-accent-deep px-3 text-xs font-medium text-theme-on-accent hover:bg-theme-accent-deep"
-            @click="addStatusItem"
-          >
-            <Plus :size="14" />
-            <span>添加状态栏</span>
-          </button>
-        </div>
-
-        <div
-          v-if="draft.statusBars.length === 0"
-          class="rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-4 py-8 text-center text-xs text-theme-ink-muted"
-        >
-          暂无状态栏项，点击右上角「添加状态栏」按需添加。
-        </div>
-
-        <div v-else class="space-y-2.5">
-          <div
-            v-for="item in draft.statusBars"
-            :key="item.id"
-            class="flex items-start gap-2 rounded-2xl border border-theme-border bg-theme-surface-soft p-2.5"
-          >
-            <div class="min-w-0 flex-1 space-y-2">
-              <input
-                v-model="item.label"
-                type="text"
-                placeholder="状态项名称..."
-                class="min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
-              />
-              <input
-                v-model="item.value"
-                type="text"
-                placeholder="初始内容或说明..."
-                class="min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
-              />
+      <!-- 4. 状态与 $指令面板 -->
+      <div v-else-if="activeSection === 'status'" class="space-y-5">
+        <!-- 状态栏指标 -->
+        <div class="space-y-3">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-xs font-semibold text-theme-accent-deep">侧边状态栏初始指标</p>
+              <p class="text-[11px] text-theme-ink-muted">实时更新并显示于游玩界面右上角侧边状态抽屉。</p>
             </div>
             <button
               type="button"
-              aria-label="删除状态栏项"
-              class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover hover:text-[#A44A42]"
-              @click="removeStatusItem(item.id)"
+              class="flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl bg-theme-accent-deep px-3 text-xs font-medium text-theme-on-accent"
+              @click="addStatusItem"
             >
-              <Trash2 :size="14" />
+              <Plus :size="14" />
+              <span>添加状态栏</span>
             </button>
+          </div>
+
+          <div
+            v-if="draft.statusBars.length === 0"
+            class="rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-4 py-6 text-center text-xs text-theme-ink-muted"
+          >
+            暂无状态栏项，可按需添加（如：好感阶段、当前心情、所在地点）。
+          </div>
+
+          <div v-else class="space-y-2.5">
+            <div
+              v-for="item in draft.statusBars"
+              :key="item.id"
+              class="flex items-start gap-2 rounded-2xl border border-theme-border bg-theme-surface-soft p-2.5"
+            >
+              <div class="min-w-0 flex-1 space-y-2">
+                <input
+                  v-model="item.label"
+                  type="text"
+                  placeholder="指标名称（如：关系阶段）..."
+                  class="min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                />
+                <input
+                  v-model="item.value"
+                  type="text"
+                  placeholder="初始内容或说明（如：阶段一 · 警戒）..."
+                  class="min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+                />
+              </div>
+              <button
+                type="button"
+                aria-label="删除状态栏项"
+                class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover hover:text-[#A44A42]"
+                @click="removeStatusItem(item.id)"
+              >
+                <Trash2 :size="14" />
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Mufy 模块 F：$指令面板定义 -->
+        <div class="space-y-3 border-t border-theme-border pt-4">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-xs font-semibold text-theme-accent-deep">$指令面板库（Mufy 模块 F）</p>
+              <p class="text-[11px] text-theme-ink-muted">
+                定义后，游玩输入框上方会出现一键触发芯片，AI 将按模板渲染交互卡片。
+              </p>
+            </div>
+            <button
+              type="button"
+              class="flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl border border-theme-border bg-theme-tint px-3 text-xs font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="addEmptyCommandPanel"
+            >
+              <Plus :size="14" />
+              <span>新建指令</span>
+            </button>
+          </div>
+
+          <!-- 常用指令快速添加 -->
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="preset in MUFY_DEFAULT_COMMANDS"
+              :key="preset.command"
+              type="button"
+              class="min-h-[28px] rounded-lg border border-theme-border bg-theme-surface-soft px-2.5 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint"
+              @click="addDefaultCommandPreset(preset)"
+            >
+              + {{ preset.command }}
+            </button>
+          </div>
+
+          <div
+            v-if="!draft.commandPanels || draft.commandPanels.length === 0"
+            class="rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-4 py-6 text-center text-xs text-theme-ink-muted"
+          >
+            点击上方快捷按钮（如 + $状态 / + $论坛 / + $商店）即可配置系统面板指令。
+          </div>
+
+          <div v-else class="space-y-2.5">
+            <div
+              v-for="cmd in draft.commandPanels"
+              :key="cmd.id"
+              class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface-soft p-3"
+            >
+              <div class="flex items-center justify-between gap-2">
+                <input
+                  v-model="cmd.command"
+                  type="text"
+                  placeholder="$指令名"
+                  class="min-h-[34px] w-32 rounded-xl border border-theme-border bg-theme-bg px-2.5 font-mono text-xs font-semibold text-theme-accent-deep focus:border-theme-accent focus:outline-none"
+                />
+                <div class="flex items-center gap-2">
+                  <label class="flex cursor-pointer items-center gap-1 text-[11px] text-theme-ink-muted">
+                    <input
+                      v-model="cmd.timePause"
+                      type="checkbox"
+                      class="h-3.5 w-3.5 accent-theme-accent-deep"
+                    />
+                    <span>暂停剧情时间</span>
+                  </label>
+                  <button
+                    type="button"
+                    aria-label="删除指令"
+                    class="flex h-7 w-7 items-center justify-center rounded-lg text-theme-ink-muted hover:text-[#A44A42]"
+                    @click="removeCommandPanel(cmd.id)"
+                  >
+                    <Trash2 :size="13" />
+                  </button>
+                </div>
+              </div>
+
+              <input
+                v-model="cmd.description"
+                type="text"
+                placeholder="指令功能与内容生成规则..."
+                class="min-h-[34px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+              />
+
+              <div class="flex items-center justify-between">
+                <button
+                  type="button"
+                  class="flex items-center gap-1 text-[11px] font-medium text-theme-accent-deep"
+                  @click="expandedCommandTemplates[cmd.id] = !expandedCommandTemplates[cmd.id]"
+                >
+                  <ChevronUp v-if="expandedCommandTemplates[cmd.id]" :size="12" />
+                  <ChevronDown v-else :size="12" />
+                  <span>{{ cmd.outputTemplate ? '查看 / 编辑 HTML 输出模板' : '配置参考 HTML 模板（可选）' }}</span>
+                </button>
+              </div>
+
+              <div v-if="expandedCommandTemplates[cmd.id]" class="space-y-2 pt-1">
+                <div class="flex flex-wrap gap-1">
+                  <button
+                    v-for="tpl in MUFY_HTML_PANEL_TEMPLATES"
+                    :key="tpl.id"
+                    type="button"
+                    class="rounded-md border border-theme-border bg-theme-bg px-2 py-0.5 text-[10.5px] text-theme-accent-deep hover:bg-theme-tint"
+                    @click="applyHtmlTemplateToCommand(cmd, tpl.content)"
+                  >
+                    套用{{ tpl.title.split('：')[0] }}
+                  </button>
+                </div>
+                <textarea
+                  v-model="cmd.outputTemplate"
+                  rows="5"
+                  placeholder="填入希望 AI 套用的 HTML 结构模板..."
+                  class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 font-mono text-[11px] leading-relaxed text-theme-ink focus:border-theme-accent focus:outline-none"
+                />
+              </div>
+            </div>
           </div>
         </div>
       </div>
 
-      <!-- 5. 系统指令与文风（含卡内独立正则脚本） -->
+      <!-- 5. 物品栏（Mufy 可收集/解锁道具系统） -->
+      <div v-else-if="activeSection === 'inventory'" class="space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <p class="text-xs font-semibold text-theme-accent-deep">物品栏与线索道具设计</p>
+            <p class="text-[11px] text-theme-ink-muted">
+              支持初始携带、隐藏按轮次解锁、隐藏按条件触发及剧情动态掉落。
+            </p>
+          </div>
+          <button
+            type="button"
+            class="flex min-h-[36px] shrink-0 items-center gap-1 rounded-xl bg-theme-accent-deep px-3 text-xs font-medium text-theme-on-accent"
+            @click="addInventoryItem"
+          >
+            <Plus :size="14" />
+            <span>添加物品</span>
+          </button>
+        </div>
+
+        <div
+          v-if="!draft.inventoryItems || draft.inventoryItems.length === 0"
+          class="flex flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-4 py-8 text-center text-xs text-theme-ink-muted"
+        >
+          <Package :size="26" class="opacity-50" />
+          <p>暂无预设道具。添加情感信物、钥匙、车票或隐藏线索可大幅增强探索惊喜感。</p>
+        </div>
+
+        <div v-else class="space-y-3">
+          <div
+            v-for="(item, idx) in draft.inventoryItems"
+            :key="item.id"
+            class="space-y-2.5 rounded-2xl border border-theme-border bg-theme-surface-soft p-3"
+          >
+            <div class="flex items-center justify-between gap-2">
+              <span class="text-xs font-semibold text-theme-accent-deep">
+                道具 {{ idx + 1 }}
+              </span>
+              <button
+                type="button"
+                aria-label="删除道具"
+                class="flex h-7 w-7 items-center justify-center rounded-lg text-theme-ink-muted hover:text-[#A44A42]"
+                @click="removeInventoryItem(item.id)"
+              >
+                <Trash2 :size="14" />
+              </button>
+            </div>
+
+            <div class="grid grid-cols-3 gap-2">
+              <input
+                v-model="item.name"
+                type="text"
+                placeholder="物品名称..."
+                class="col-span-2 min-h-[36px] rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink focus:border-theme-accent focus:outline-none"
+              />
+              <input
+                v-model="item.category"
+                type="text"
+                placeholder="分类（信物/钥匙）"
+                class="min-h-[36px] rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink focus:border-theme-accent focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label class="block text-[11px] font-medium text-theme-ink-muted">
+                解锁方式
+              </label>
+              <select
+                v-model="item.unlockType"
+                class="mt-1 min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink focus:border-theme-accent focus:outline-none"
+              >
+                <option value="initial">开局即展示并持有</option>
+                <option value="hidden_round">初始不展示 · 达到指定轮次后自动解锁</option>
+                <option value="hidden_condition">初始不展示 · 达成剧情条件后由 AI 解锁</option>
+                <option value="ai_trigger">剧情随机掉落 / 商店获取</option>
+              </select>
+            </div>
+
+            <div v-if="item.unlockType === 'hidden_round'">
+              <label class="block text-[11px] font-medium text-theme-ink-muted">
+                触发轮次（第几轮玩家发言结束后解锁）
+              </label>
+              <input
+                v-model.number="item.unlockRound"
+                type="number"
+                min="1"
+                class="mt-1 min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-3 text-xs tabular-nums focus:border-theme-accent focus:outline-none"
+              />
+            </div>
+
+            <div v-if="item.unlockType === 'hidden_condition'">
+              <label class="block text-[11px] font-medium text-theme-ink-muted">
+                解锁条件（仅 AI 可见，达成后自动发放）
+              </label>
+              <input
+                v-model="item.unlockCondition"
+                type="text"
+                placeholder="例如：当关系进入松动阶段且玩家提起童年雨夜时"
+                class="mt-1 min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink focus:border-theme-accent focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label class="block text-[11px] font-medium text-theme-ink-muted">
+                物品详情 / 多面解读描述
+              </label>
+              <textarea
+                v-model="item.description"
+                rows="2"
+                placeholder="描写物品的外观、用途或在不同关系阶段代表的含义..."
+                class="mt-1 w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 text-xs leading-relaxed text-theme-ink focus:border-theme-accent focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label class="block text-[11px] font-medium text-theme-ink-muted">
+                物品获得描述（解锁瞬间展示给玩家的氛围文案）
+              </label>
+              <input
+                v-model="item.unlockDescription"
+                type="text"
+                placeholder="例如：他别开视线，把一把带着体温的黄铜钥匙放进你掌心。"
+                class="mt-1 min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink focus:border-theme-accent focus:outline-none"
+              />
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 6. 文风、情节指令与正则美化 -->
       <div v-else-if="activeSection === 'instruction'" class="space-y-4">
         <div class="space-y-2">
-          <label class="block text-xs font-medium text-theme-accent-deep">
-            文风与输出设定（P2 · 可选）
-          </label>
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <label class="block text-xs font-medium text-theme-accent-deep">
+              输出规范与文风设定（P2 · 引擎已置前优先注入）
+            </label>
+            <button
+              type="button"
+              class="rounded-lg border border-theme-border bg-theme-tint px-2 py-1 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="appendStyleTemplate(MUFY_PLOT_TEMPLATES[0].content)"
+            >
+              + 插入叙事规则模板
+            </button>
+          </div>
           <p class="text-[11px] text-theme-ink-muted">
-            指定人称、文风、对话比例或输出长度要求；留空则默认第三人称沉浸小说叙事。
+            遵循「输出格式指令放在前面效果更好」原则，优先规定人称视角、对话比例与禁用套话。
           </p>
           <textarea
             v-model="draft.styleOutputNote"
-            rows="4"
-            placeholder="例如：第三人称细腻叙事，每次回复 400-800 字，多描写动作与微表情..."
+            rows="5"
+            placeholder="例如：第三人称有限视角，每次回复 400-800 字；对话用「」，内心动作心理单独成行用（）..."
             class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
         </div>
 
-        <div class="space-y-2">
+        <div class="space-y-2 border-t border-theme-border pt-3">
           <label class="block text-xs font-medium text-theme-accent-deep">
-            系统指令（P3）
+            系统与情节引擎指令（P3）
           </label>
-          <p class="text-[11px] text-theme-ink-muted">
-            告诉 AI 怎么样扮演、整体基调以及故事如何发展。
-          </p>
+          <div class="flex flex-wrap gap-1.5">
+            <button
+              v-for="tpl in MUFY_PLOT_TEMPLATES.slice(1)"
+              :key="tpl.id"
+              type="button"
+              :title="tpl.subtitle"
+              class="min-h-[28px] rounded-lg border border-theme-border bg-theme-surface-soft px-2.5 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint"
+              @click="appendPlotTemplate(tpl.content)"
+            >
+              + {{ tpl.title.replace(/（.*?）/, '') }}
+            </button>
+          </div>
           <textarea
             v-model="draft.systemInstruction"
-            rows="8"
-            placeholder="输入系统指令..."
+            rows="9"
+            placeholder="输入世界观架构、关系阶段门控、时间轴与条件触发器设定..."
             class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
         </div>
 
-        <div
-          v-if="draft.regexScripts && draft.regexScripts.length > 0"
-          class="space-y-2 border-t border-theme-border pt-3"
-        >
-          <div>
-            <p class="text-xs font-medium text-theme-accent-deep">
-              卡内自带正则（{{ draft.regexScripts.length }} 条 · 仅当前世界生效）
-            </p>
-            <p class="text-[11px] text-theme-ink-muted">
-              与小手机正则工坊相互独立，仅对本卡片生效。
-            </p>
+        <!-- 完整卡内正则美化编辑器 -->
+        <div class="space-y-2.5 border-t border-theme-border pt-3">
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <p class="text-xs font-medium text-theme-accent-deep">
+                卡内正则美化规则（{{ draft.regexScripts?.length ?? 0 }} 条 · 仅当前世界生效）
+              </p>
+              <p class="text-[11px] text-theme-ink-muted">
+                对 AI 输出正文执行正则清洗与样式包裹，与公共正则库相互独立。
+              </p>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button
+                type="button"
+                class="min-h-[30px] rounded-lg border border-theme-border bg-theme-surface-soft px-2 text-[11px] text-theme-accent-deep hover:bg-theme-tint"
+                @click="addMufyRegexPresets"
+              >
+                + Mufy美化预设
+              </button>
+              <button
+                type="button"
+                class="min-h-[30px] rounded-lg bg-theme-accent-deep px-2.5 text-[11px] font-medium text-theme-on-accent"
+                @click="addCustomRegexScript"
+              >
+                + 新建正则
+              </button>
+            </div>
           </div>
 
-          <div class="space-y-2">
+          <div v-if="draft.regexScripts && draft.regexScripts.length > 0" class="space-y-2">
             <div
               v-for="(rx, idx) in draft.regexScripts"
               :key="rx.id || `rx_${idx}`"
-              class="rounded-xl border border-theme-border bg-theme-surface-soft p-2.5"
+              class="space-y-2 rounded-xl border border-theme-border bg-theme-surface-soft p-2.5"
             >
               <div class="flex items-center justify-between gap-2">
-                <span class="min-w-0 truncate text-xs font-semibold text-theme-ink">
+                <button
+                  type="button"
+                  class="min-w-0 truncate text-left text-xs font-semibold text-theme-ink hover:underline"
+                  @click="editingRegexIds[rx.id] = !editingRegexIds[rx.id]"
+                >
                   {{ rx.scriptName || `正则 ${idx + 1}` }}
-                </span>
+                </button>
                 <div class="flex shrink-0 items-center gap-1.5">
                   <button
                     type="button"
@@ -774,22 +1346,43 @@ function handleSave() {
                   <button
                     type="button"
                     aria-label="删除卡内正则"
-                    class="flex h-7 w-7 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover hover:text-[#A44A42]"
+                    class="flex h-7 w-7 items-center justify-center rounded-lg text-theme-ink-muted hover:text-[#A44A42]"
                     @click="removeRegexScript(idx)"
                   >
                     <Trash2 :size="13" />
                   </button>
                 </div>
               </div>
-              <p class="mt-1 truncate font-mono text-[10px] text-theme-ink-muted">
-                {{ rx.findRegex }}
+
+              <div v-if="editingRegexIds[rx.id]" class="space-y-1.5 pt-1">
+                <input
+                  v-model="rx.scriptName"
+                  type="text"
+                  placeholder="规则名称..."
+                  class="min-h-[32px] w-full rounded-lg border border-theme-border bg-theme-bg px-2.5 text-xs focus:outline-none"
+                />
+                <input
+                  v-model="rx.findRegex"
+                  type="text"
+                  placeholder="匹配正则（例如 \n{3,}）..."
+                  class="min-h-[32px] w-full rounded-lg border border-theme-border bg-theme-bg px-2.5 font-mono text-[11px] focus:outline-none"
+                />
+                <input
+                  v-model="rx.replaceString"
+                  type="text"
+                  placeholder="替换文本（支持 $1、\n 等）..."
+                  class="min-h-[32px] w-full rounded-lg border border-theme-border bg-theme-bg px-2.5 font-mono text-[11px] focus:outline-none"
+                />
+              </div>
+              <p v-else class="truncate font-mono text-[10.5px] text-theme-ink-muted">
+                /{{ rx.findRegex }}/ -> {{ rx.replaceString || '""' }}
               </p>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- 6. 双层世界书（卡内自带 + 额外多选挂载公共世界书） -->
+      <!-- 7. 资料库 / 双层世界书（带 Mufy 5000 Token 注意力预算提示） -->
       <div v-else-if="activeSection === 'worldbook'" class="space-y-4">
         <input
           ref="wbFileInput"
@@ -799,18 +1392,36 @@ function handleSave() {
           @change="handleImportWorldBookFile"
         />
 
+        <!-- Mufy Token 预算提醒条 -->
+        <div
+          class="rounded-2xl border px-3.5 py-2.5 text-xs"
+          :class="
+            estimatedCoreAndWorldTokens > 5000
+              ? 'border-[#DFB577] bg-[#FDF7EB] text-[#7A5218]'
+              : 'border-theme-border bg-theme-surface-soft text-theme-ink'
+          "
+        >
+          <div class="flex items-center justify-between font-medium tabular-nums">
+            <span>卡内核心设定与常驻资料估算体积</span>
+            <span>约 {{ estimatedCoreAndWorldTokens }} / 5000 Tokens</span>
+          </div>
+          <p class="mt-1 text-[11px] opacity-80">
+            {{
+              estimatedCoreAndWorldTokens > 5000
+                ? '已超出 Mufy 建议的 5000 Token 注意力阈值，建议把长设定拆分为「关键词触发」条目以防 AI 遗忘。'
+                : '背景细节建议拆分为按关键词触发的世界书条目，保持常驻设定精炼高信噪比。'
+            }}
+          </p>
+        </div>
+
         <!-- 额外挂载公共世界书（多选） -->
         <div class="rounded-2xl border border-theme-border bg-theme-surface-soft p-3.5">
-          <div class="flex items-center justify-between gap-2">
-            <div>
-              <p class="text-xs font-semibold text-theme-accent-deep">
-                额外挂载公共世界书（可多选 · 与卡内世界书叠加生效）
-              </p>
-              <p class="mt-0.5 text-[11px] text-theme-ink-muted">
-                已勾选 {{ draft.extraWorldBookIds?.length ?? 0 }} 本，所有存档分支默认继承；不会覆盖卡内自带世界书。
-              </p>
-            </div>
-          </div>
+          <p class="text-xs font-semibold text-theme-accent-deep">
+            额外挂载公共世界书（可多选 · 与卡内资料叠加生效）
+          </p>
+          <p class="mt-0.5 text-[11px] text-theme-ink-muted">
+            已勾选 {{ draft.extraWorldBookIds?.length ?? 0 }} 本，所有存档分支默认继承；不会覆盖卡内自带世界书。
+          </p>
 
           <div
             v-if="worldBooks.length === 0"
@@ -846,10 +1457,10 @@ function handleSave() {
           </div>
         </div>
 
-        <!-- Import & Add Actions for Built-in Card WorldBook -->
+        <!-- 卡内自带世界书 -->
         <div class="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border pt-3">
           <p class="text-xs font-semibold text-theme-accent-deep">
-            卡内自带世界书（随卡保存 · 支持 .json / .png / .txt 导入）
+            卡内资料库（随卡保存 · 支持 .json / .png / .txt 导入）
           </p>
           <div class="flex items-center gap-1.5">
             <button
@@ -862,7 +1473,7 @@ function handleSave() {
             </button>
             <button
               type="button"
-              class="flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl bg-theme-accent-deep px-2.5 text-xs font-medium text-theme-on-accent hover:bg-theme-accent-deep"
+              class="flex min-h-[34px] shrink-0 items-center gap-1 rounded-xl bg-theme-accent-deep px-2.5 text-xs font-medium text-theme-on-accent"
               @click="addWorldBookEntry"
             >
               <Plus :size="13" />
@@ -884,7 +1495,6 @@ function handleSave() {
           {{ wbImportError }}
         </p>
 
-        <!-- World Book Basic Metadata -->
         <div class="space-y-3 rounded-2xl border border-theme-border bg-theme-surface-soft/70 p-3.5">
           <div>
             <label class="block text-xs font-medium text-theme-accent-deep">
@@ -893,7 +1503,7 @@ function handleSave() {
             <input
               v-model="draft.worldBook.name"
               type="text"
-              placeholder="输入世界书名称..."
+              placeholder="输入资料库名称..."
               class="mt-1.5 min-h-[38px] w-full rounded-xl border border-theme-border bg-theme-bg px-3 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
             />
           </div>
@@ -905,7 +1515,7 @@ function handleSave() {
               role="switch"
               :aria-checked="draft.worldBook.isGlobal"
               aria-label="是否为全局世界书"
-              class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 ease-out"
+              class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200"
               :class="draft.worldBook.isGlobal ? 'bg-theme-accent' : 'bg-theme-border'"
               @click="draft.worldBook.isGlobal = !draft.worldBook.isGlobal"
             >
@@ -963,12 +1573,11 @@ function handleSave() {
           </div>
         </div>
 
-        <!-- World Book Entries -->
         <div
           v-if="draft.worldBook.entries.length === 0"
           class="rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-4 py-8 text-center text-xs text-theme-ink-muted"
         >
-          暂无世界书条目，可点击「添加条目」或「导入酒馆」。
+          暂无资料条目，可点击「添加条目」或「导入到卡内」。
         </div>
 
         <div v-else class="space-y-3">
@@ -1156,15 +1765,15 @@ function handleSave() {
         </div>
       </div>
 
-      <!-- 7. 输赢规则（可选项） -->
+      <!-- 8. 输赢规则（可选项） -->
       <div v-else class="space-y-2">
         <label class="block text-xs font-medium text-theme-ink-muted">
-          输赢规则（可选）
+          输赢 / 结局判定规则（可选）
         </label>
         <textarea
           v-model="draft.winLossRules"
           rows="8"
-          placeholder="如有需要，可在此填写胜利或失败条件..."
+          placeholder="如有需要，可在此填写胜利、失败或不同结局分歧的判定条件..."
           class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
         />
       </div>

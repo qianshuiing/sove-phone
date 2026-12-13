@@ -196,6 +196,9 @@ const ALLOWED_TAGS = new Set([
   'meter',
   'time',
   'label',
+  'message',
+  'scenario',
+  'system',
   // Safe inline SVG tags
   'svg',
   'g',
@@ -307,6 +310,9 @@ const BLOCK_SCAN_TAGS = new Set([
   'h4',
   'p',
   'svg',
+  'message',
+  'scenario',
+  'system',
 ]);
 
 const VOID_TAGS = new Set(['br', 'hr', 'img', 'wbr']);
@@ -1145,6 +1151,261 @@ ${s} .progress-fill-gradient {
   height: 100%;
   border-radius: 999px;
   background: linear-gradient(90deg, var(--story-accent), color-mix(in srgb, var(--story-accent) 65%, #ffffff));
+}
+
+/* 9. Mufy 开场与正文语义标签 (<message> / <scenario> / <system>) */
+${s} message {
+  display: block;
+  margin: 8px 0;
+  padding: 10px 14px;
+  border-radius: 14px;
+  border: 1px solid var(--story-border);
+  background: var(--story-accent-soft);
+  color: var(--story-text);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.75;
+}
+${s} scenario {
+  display: block;
+  margin: 8px 0;
+  padding: 10px 13px;
+  border-radius: 12px;
+  border: 1px dashed var(--story-border);
+  background: var(--story-surface);
+  color: var(--story-muted);
+  font-size: 13.5px;
+  line-height: 1.75;
+}
+${s} system {
+  display: block;
+  margin: 8px 0;
+  padding: 8px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--story-border);
+  background: var(--story-bg);
+  color: var(--story-accent);
+  font-size: 12.5px;
+  font-weight: 600;
+  line-height: 1.6;
+}
+
+/* 10. Mufy 指令面板模板 D-1 ~ D-5 */
+${s} .panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 6px;
+  border-bottom: 1px solid var(--story-border);
+}
+${s} .panel-header .title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--story-accent);
+}
+${s} .panel-header .time,
+${s} .panel-footer {
+  font-size: 11.5px;
+  color: var(--story-muted);
+}
+${s} .panel-footer {
+  margin-top: 8px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--story-border);
+}
+${s} .status-row .label {
+  color: var(--story-muted);
+}
+${s} .status-row .value {
+  font-weight: 500;
+  color: var(--story-text);
+  text-align: right;
+}
+
+/* D-2 社交帖子 */
+${s} .social-post {
+  margin: 10px 0;
+  padding: 13px 14px;
+  border-radius: 16px;
+  border: 1px solid var(--story-border);
+  background: var(--story-surface);
+}
+${s} .post-header {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12px;
+}
+${s} .post-header .avatar {
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--story-accent-soft);
+  color: var(--story-accent);
+  font-weight: 600;
+  font-size: 11px;
+}
+${s} .post-header .username {
+  font-weight: 600;
+  color: var(--story-text);
+}
+${s} .post-header .time {
+  margin-left: auto;
+  color: var(--story-muted);
+  font-size: 11px;
+}
+${s} .post-body {
+  font-size: 13.5px;
+  line-height: 1.7;
+  color: var(--story-text);
+}
+${s} .post-stats {
+  display: flex;
+  gap: 14px;
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--story-border);
+  font-size: 11.5px;
+  color: var(--story-muted);
+}
+${s} .comments {
+  margin-top: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--story-bg);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12px;
+}
+${s} .commenter {
+  font-weight: 600;
+  color: var(--story-accent);
+}
+
+/* D-3 聊天窗 */
+${s} .chat-container {
+  margin: 10px 0;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--story-border);
+  background: var(--story-surface);
+}
+${s} .chat-window {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+${s} .timestamp-divider {
+  text-align: center;
+  font-size: 11px;
+  color: var(--story-muted);
+  margin: 2px 0;
+}
+${s} .message-row {
+  display: flex;
+  flex-direction: column;
+  max-width: 86%;
+}
+${s} .message-row.ai {
+  align-self: flex-start;
+}
+${s} .message-row.user {
+  align-self: flex-end;
+  align-items: flex-end;
+}
+${s} .message-bubble {
+  padding: 8px 12px;
+  border-radius: 14px;
+  font-size: 13px;
+  line-height: 1.55;
+  border: 1px solid var(--story-border);
+  background: var(--story-bg);
+  color: var(--story-text);
+}
+${s} .message-row.user .message-bubble {
+  background: var(--story-accent-soft);
+}
+${s} .message-info {
+  margin-top: 3px;
+  font-size: 10.5px;
+  color: var(--story-muted);
+}
+
+/* D-4 排行榜 */
+${s} .leaderboard {
+  margin: 10px 0;
+  padding: 12px;
+  border-radius: 16px;
+  border: 1px solid var(--story-border);
+  background: var(--story-surface);
+}
+${s} .board-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+${s} .board-header .title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: var(--story-accent);
+}
+${s} .board-header .update-time {
+  font-size: 11px;
+  color: var(--story-muted);
+}
+${s} .leaderboard .header-row,
+${s} .leaderboard .data-row {
+  display: grid;
+  grid-template-columns: 44px 1.4fr 1fr 1fr;
+  gap: 6px;
+  align-items: center;
+  padding: 6px 4px;
+  font-size: 12px;
+  border-bottom: 1px dashed var(--story-border);
+  font-variant-numeric: tabular-nums;
+}
+${s} .leaderboard .header-row {
+  font-weight: 600;
+  color: var(--story-muted);
+  border-bottom: 1px solid var(--story-border);
+}
+${s} .leaderboard .data-row:last-child {
+  border-bottom: none;
+}
+${s} .leaderboard .rank {
+  font-weight: 700;
+  color: var(--story-accent);
+}
+
+/* D-5 商店菜单 */
+${s} .shop-container ul {
+  margin: 6px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+${s} .shop-container li {
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--story-border);
+  background: var(--story-bg);
+  font-size: 12.5px;
+}
+${s} .shop-container li p {
+  margin: 3px 0 0;
+  font-size: 12px;
+  color: var(--story-muted);
+}
+${s} .shop-container summary h3 {
+  display: inline;
+  margin: 0;
+  font-size: 13px;
 }
 `;
 

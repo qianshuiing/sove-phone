@@ -471,7 +471,9 @@ export interface GlobalThemePreset {
   updatedAt: number;
 }
 
-export type SplashEffectId = 'mist_water' | 'rain_glass';
+export type SplashEffectId = 'mist_water' | 'rain_glass' | 'brand_badge';
+
+export type BrandIconId = 'candle_crow';
 
 export interface SplashEffectPreset {
   id: SplashEffectId;
@@ -481,6 +483,7 @@ export interface SplashEffectPreset {
 
 export interface MistSplashSettings {
   effectId: SplashEffectId;
+  brandIconId: BrandIconId;
   wallpaperUrl: string;
   showText: boolean;
   introEn: string;
@@ -1002,6 +1005,45 @@ export interface SimulatorMemoryState {
   longTerm: Array<{ vol: number; summary: string }>;
 }
 
+export interface SimulatorInventoryItem {
+  id: string;
+  name: string;
+  category?: string;
+  description: string;
+  unlockDescription?: string;
+  unlockType: 'initial' | 'hidden_round' | 'hidden_condition' | 'ai_trigger';
+  unlockRound?: number;
+  unlockCondition?: string;
+  consumable?: boolean;
+}
+
+export interface SimulatorBranchInventoryEntry {
+  itemId: string;
+  name: string;
+  category?: string;
+  description: string;
+  unlockDescription?: string;
+  unlocked: boolean;
+  unlockedAtRound?: number;
+  count?: number;
+  lost?: boolean;
+  lostReason?: string;
+}
+
+export interface SimulatorCommandPreset {
+  id: string;
+  command: string;
+  description: string;
+  timePause?: boolean;
+  outputTemplate?: string;
+}
+
+export interface SimulatorTurnInventoryEvent {
+  action: 'get' | 'use' | 'lost' | 'update';
+  name: string;
+  detail?: string;
+}
+
 export interface SimulatorTurnItem {
   id: string;
   role: 'opening' | 'character' | 'user';
@@ -1009,6 +1051,7 @@ export interface SimulatorTurnItem {
   createdAt: number;
   memUpdates?: SimulatorMemoryUpdates;
   slots?: Record<string, string>;
+  inventoryEvents?: SimulatorTurnInventoryEvent[];
 }
 
 export interface SimulatorSaveBranch {
@@ -1020,6 +1063,7 @@ export interface SimulatorSaveBranch {
   memory?: SimulatorMemoryState;
   sidebarHtml?: string;
   statusBarsSnapshot?: SimulatorStatusItem[];
+  inventory?: SimulatorBranchInventoryEntry[];
   updatedAt: number;
 }
 
@@ -1028,6 +1072,8 @@ export interface SimulatorWorldData {
   name: string;
   summary: string;
   authorNote?: string;
+  defaultPlayerCognition?: string;
+  ageRating?: 'all' | '18+';
   styleOutputNote?: string;
   cover: string;
   tags: string[];
@@ -1036,6 +1082,8 @@ export interface SimulatorWorldData {
   alternateGreetings?: string[];
   activeGreetingIndex?: number;
   statusBars: SimulatorStatusItem[];
+  commandPanels?: SimulatorCommandPreset[];
+  inventoryItems?: SimulatorInventoryItem[];
   systemInstruction: string;
   worldBook: WorldBook;
   extraWorldBookIds?: string[];

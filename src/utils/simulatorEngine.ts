@@ -3,11 +3,15 @@ import type {
   ChatApiProfile,
   ChatPreset,
   PresetEntry,
+  SimulatorBranchInventoryEntry,
+  SimulatorCommandPreset,
   SimulatorDisplaySettings,
+  SimulatorInventoryItem,
   SimulatorMemoryState,
   SimulatorMemoryUpdates,
   SimulatorSaveBranch,
   SimulatorStatusItem,
+  SimulatorTurnInventoryEvent,
   SimulatorTurnItem,
   SimulatorWorldData,
   TavernEngineSettings,
@@ -48,6 +52,149 @@ export function createEmptyMemoryState(rules?: string): SimulatorMemoryState {
     shortTerm: [],
     longTerm: [],
   };
+}
+
+export function createInitialBranchInventory(
+  items?: SimulatorInventoryItem[]
+): SimulatorBranchInventoryEntry[] {
+  if (!Array.isArray(items) || items.length === 0) return [];
+  return items.map((item) => ({
+    itemId: item.id,
+    name: item.name,
+    category: item.category,
+    description: item.description,
+    unlockDescription: item.unlockDescription,
+    unlocked: item.unlockType === 'initial',
+    unlockedAtRound: item.unlockType === 'initial' ? 0 : undefined,
+    count: item.unlockType === 'initial' ? 1 : 0,
+    lost: false,
+  }));
+}
+
+export function syncBranchInventoryWithWorld(
+  branch: SimulatorSaveBranch,
+  world: SimulatorWorldData
+): SimulatorBranchInventoryEntry[] {
+  const existing = Array.isArray(branch.inventory) ? [...branch.inventory] : [];
+  const defs = Array.isArray(world.inventoryItems) ? world.inventoryItems : [];
+  const existingIds = new Set(existing.map((e) => e.itemId));
+  for (const def of defs) {
+    if (!existingIds.has(def.id)) {
+      existing.push({
+        itemId: def.id,
+        name: def.name,
+        category: def.category,
+        description: def.description,
+        unlockDescription: def.unlockDescription,
+        unlocked: def.unlockType === 'initial',
+        unlockedAtRound: def.unlockType === 'initial' ? 0 : undefined,
+        count: def.unlockType === 'initial' ? 1 : 0,
+        lost: false,
+      });
+    } else {
+      const target = existing.find((e) => e.itemId === def.id);
+      if (target) {
+        target.name = def.name;
+        target.category = def.category;
+        target.description = def.description;
+        target.unlockDescription = def.unlockDescription;
+      }
+    }
+  }
+  return existing;
+}
+
+export function evaluateRoundInventoryUnlocks(params: {
+  inventory: SimulatorBranchInventoryEntry[];
+  worldItems?: SimulatorInventoryItem[];
+  currentRound: number;
+}): {
+  nextInventory: SimulatorBranchInventoryEntry[];
+  unlockedEvents: SimulatorTurnInventoryEvent[];
+} {
+  const { inventory, worldItems = [], currentRound } = params;
+  const defById = new Map(worldItems.map((i) => [i.id, i]));
+  const unlockedEvents: SimulatorTurnInventoryEvent[] = [];
+  const nextInventory = inventory.map((entry) => {
+    const def = defById.get(entry.itemId);
+    if (
+      def &&
+      def.unlockType === 'hidden_round' &&
+      !entry.unlocked &&
+      !entry.lost &&
+      currentRound >= Math.max(1, def.unlockRound || 1)
+    ) {
+      unlockedEvents.push({
+        action: 'get',
+        name: def.name,
+        detail: def.unlockDescription?.trim() || def.description,
+      });
+      return {
+        ...entry,
+        unlocked: true,
+        unlockedAtRound: currentRound,
+        count: Math.max(1, entry.count || 1),
+      };
+    }
+    return { ...entry };
+  });
+  return { nextInventory, unlockedEvents };
+}
+
+export function applyInventoryEventsToBranch(params: {
+  inventory: SimulatorBranchInventoryEntry[];
+  events: SimulatorTurnInventoryEvent[];
+  currentRound: number;
+}): SimulatorBranchInventoryEntry[] {
+  const { inventory, events, currentRound } = params;
+  if (!events.length) return inventory;
+  const next = inventory.map((e) => ({ ...e }));
+
+  for (const ev of events) {
+    const cleanName = ev.name.trim();
+    if (!cleanName) continue;
+    const matched = next.find(
+      (item) => item.name.trim().toLowerCase() === cleanName.toLowerCase()
+    );
+
+    if (ev.action === 'get') {
+      if (matched) {
+        matched.unlocked = true;
+        matched.lost = false;
+        matched.unlockedAtRound = matched.unlockedAtRound ?? currentRound;
+        matched.count = (matched.count || 0) + 1;
+        if (ev.detail && !matched.unlockDescription) {
+          matched.unlockDescription = ev.detail;
+        }
+      } else {
+        next.push({
+          itemId: `dyn_item_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+          name: cleanName,
+          description: ev.detail || '在剧情推进中获得的新物品',
+          unlockDescription: ev.detail,
+          unlocked: true,
+          unlockedAtRound: currentRound,
+          count: 1,
+          lost: false,
+        });
+      }
+    } else if (ev.action === 'use' && matched) {
+      const remaining = Math.max(0, (matched.count || 1) - 1);
+      matched.count = remaining;
+      if (remaining === 0) {
+        matched.lost = true;
+        matched.lostReason = ev.detail || '已在剧情中使用';
+      }
+    } else if (ev.action === 'lost' && matched) {
+      matched.lost = true;
+      matched.count = 0;
+      matched.lostReason = ev.detail || '已遗失或被收回';
+    } else if (ev.action === 'update' && matched && ev.detail) {
+      matched.description = ev.detail;
+    }
+  }
+
+  return next;
 }
 
 export function normalizeDisplaySettings(
@@ -146,6 +293,23 @@ export function collectRecentDirectives(turns: SimulatorTurnItem[], lookbackTurn
     }
   }
   return dirs;
+}
+
+export function matchTriggeredCommandPanels(
+  turns: SimulatorTurnItem[],
+  panels?: SimulatorCommandPreset[]
+): SimulatorCommandPreset[] {
+  if (!Array.isArray(panels) || panels.length === 0) return [];
+  const lastUserTurn = [...turns].reverse().find((t) => t.role === 'user');
+  if (!lastUserTurn) return [];
+  const dirs = extractDirectives(lastUserTurn.content).map((d) => `$${d.toLowerCase()}`);
+  const rawLower = lastUserTurn.content.toLowerCase();
+  return panels.filter((p) => {
+    const cmd = (p.command || '').trim();
+    if (!cmd) return false;
+    const normalizedCmd = cmd.startsWith('$') ? cmd.toLowerCase() : `$${cmd.toLowerCase()}`;
+    return dirs.includes(normalizedCmd) || rawLower.includes(normalizedCmd);
+  });
 }
 
 // ==========================================
@@ -413,8 +577,10 @@ export function buildSimulatorPromptMessages(params: {
   });
 
   const directives = collectRecentDirectives(turns, 10);
+  const triggeredCommands = matchTriggeredCommandPanels(turns, world.commandPanels);
   const presetParts = resolvePresetParts(preset);
   const mem = branch.memory ?? createEmptyMemoryState();
+  const branchInv = syncBranchInventoryWithWorld(branch, world);
   const wbMatch = matchWorldBookEntriesForSimulator({
     world,
     extraBooks,
@@ -433,15 +599,28 @@ export function buildSimulatorPromptMessages(params: {
   sections.push(
     '【本世界设定优先级总则·冲突时高优先级覆盖低优先级】\n' +
       'P1 核心角色/世界基石不可被改写；其余层级按顺序生效：\n' +
-      'P0 用户即时指令 ＞ P2 输出与文风 ＞ P3 剧情与开场 ＞ P4 世界观资料 ＞ P5 玩家设定 ＞ P6 记忆区 ＞ P7 行为约束\n' +
-      '· P6 记忆区记录的是已发生的事实，不能推翻已发生的事实本身。'
+      'P0 用户即时指令 ＞ P2 输出规范与文风 ＞ P3 剧情与规则 ＞ P4 世界观资料 ＞ P5 玩家设定 ＞ P6 记忆与物品 ＞ P7 行为约束\n' +
+      '· P6 记忆区与物品栏记录的是已发生的事实，不能推翻已发生的事实本身。'
   );
 
-  // P0: $ 即时指令
-  if (directives.length > 0) {
+  // P0: $ 即时指令 + 匹配的指令面板定义（置前强引导）
+  if (directives.length > 0 || triggeredCommands.length > 0) {
+    const p0Lines: string[] = [];
+    if (directives.length > 0) {
+      p0Lines.push(directives.map((d) => `  · $${d}`).join('\n'));
+    }
+    if (triggeredCommands.length > 0) {
+      for (const cmd of triggeredCommands) {
+        const pauseTip = cmd.timePause ? '（注意：触发此指令时暂停当前剧情时间，专注输出该面板内容）' : '';
+        p0Lines.push(`[激活指令面板 ${cmd.command}] ${cmd.description}${pauseTip}`);
+        if (cmd.outputTemplate?.trim()) {
+          p0Lines.push(`请参考以下 HTML 结构输出：\n${cmd.outputTemplate.trim()}`);
+        }
+      }
+    }
     sections.push(
-      '┏━ P0 · 用户即时指令（覆盖当前行动、场景与剧情推进） ━┓\n' +
-        directives.map((d) => `  · $${d}`).join('\n') +
+      '┏━ P0 · 用户即时指令与调度面板（最高优先响应） ━┓\n' +
+        p0Lines.join('\n\n') +
         '\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛'
     );
   }
@@ -450,6 +629,34 @@ export function buildSimulatorPromptMessages(params: {
   if (branch.userExtraPrompt?.trim()) {
     sections.push(
       `┏━ P0+ · 用户追加指令（本存档分支生效） ━┓\n${evaluateStMacros(branch.userExtraPrompt.trim(), ctx)}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
+    );
+  }
+
+  // P2 前置：输出格式规范与文风指令（遵循 Mufy 建议“输出格式指令放在前面效果更好”）
+  const styleParts: string[] = [];
+  if (world.styleOutputNote?.trim()) {
+    styleParts.push(`[输出与文风设定]\n${evaluateStMacros(world.styleOutputNote.trim(), ctx)}`);
+  } else {
+    styleParts.push(
+      '[默认小说流排版规范]\n' +
+        '1. 使用沉浸式小说叙事风格，严禁提及自己是 AI、模型或系统。\n' +
+        '2. 对话台词用「」包裹，角色内心或细微动作心理可单独成行用（）包裹，重要提示用【】包裹；亦可使用 <message>/<scenario>/<system> 或完整 ```html 卡片代码块美化关键面板。'
+    );
+  }
+  if (Array.isArray(world.commandPanels) && world.commandPanels.length > 0 && triggeredCommands.length === 0) {
+    const cmdList = world.commandPanels
+      .map((c) => `${c.command}（${c.description}）`)
+      .join('；');
+    styleParts.push(`[本世界支持的 $指令 面板]\n若用户后续输入以下指令，按约定面板形式回复：${cmdList}`);
+  }
+  if (world.statusBars.length > 0 || branch.sidebarHtml?.trim()) {
+    styleParts.push(
+      '[侧边栏状态面板更新约定]\n若当前回合人物状态、好感、地点、时间或状态栏数值发生变化，请在回复末尾（<MEMORY>之前）用以下格式输出简洁美观的纯 HTML（不要带 <script> 标签），系统会自动渲染在右上角侧边栏状态抽屉中：\n<SLOT:sidebar>...状态卡片 HTML...</SLOT:sidebar>'
+    );
+  }
+  if (styleParts.length > 0) {
+    sections.push(
+      `┏━ P2 · 输出规范与文风（置前优先遵守） ━┓\n${styleParts.join('\n\n')}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
     );
   }
 
@@ -479,7 +686,7 @@ export function buildSimulatorPromptMessages(params: {
   }
 
   sections.push(
-    `┏━ P1 · 核心设定（最高权重，保持人设与底线一致） ━┓\n${coreLines.join('\n\n')}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
+    `┏━ P1 · 核心设定（人设与世界基石，保持一致） ━┓\n${coreLines.join('\n\n')}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
   );
 
   // P4 (before_char)
@@ -491,22 +698,6 @@ export function buildSimulatorPromptMessages(params: {
   if (wbMatch.extraBeforeChar.length > 0) {
     sections.push(
       `┏━ P4 · 额外挂载世界书（前置） ━┓\n${formatBookBlock(wbMatch.extraBeforeChar, ctx)}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
-    );
-  }
-
-  // P2: 输出与文风 + 侧边栏状态槽约定
-  const styleParts: string[] = [];
-  if (world.styleOutputNote?.trim()) {
-    styleParts.push(`[输出与文风设定]\n${evaluateStMacros(world.styleOutputNote.trim(), ctx)}`);
-  }
-  if (world.statusBars.length > 0 || branch.sidebarHtml?.trim()) {
-    styleParts.push(
-      '[侧边栏状态面板更新约定]\n若当前回合人物状态、好感、地点、时间或状态栏数值发生变化，请在回复末尾（<MEMORY>之前）用以下格式输出简洁美观的纯 HTML（不要带 <style> 或 <script> 标签），系统会自动渲染在右上角侧边栏状态抽屉中：\n<SLOT:sidebar>...状态卡片 HTML...</SLOT:sidebar>'
-    );
-  }
-  if (styleParts.length > 0) {
-    sections.push(
-      `┏━ P2 · 输出与文风 ━┓\n${styleParts.join('\n\n')}\n┗━━━━━━━━━━━━━━━━━━━┛`
     );
   }
 
@@ -539,10 +730,10 @@ export function buildSimulatorPromptMessages(params: {
     );
   }
 
-  // P5: 玩家面具
+  // P5: 玩家面具 OR 默认认知
   if (userMask) {
     const maskLines = [
-      '以下是当前用户（玩家）的面具人设，请据此称呼与互动：',
+      '以下是当前用户（玩家）的面具人设，请据此称呼与互动（覆盖默认认知）：',
       `名字：${userMask.name}`,
     ];
     if (userMask.gender?.trim()) maskLines.push(`性别：${userMask.gender.trim()}`);
@@ -554,9 +745,13 @@ export function buildSimulatorPromptMessages(params: {
     sections.push(
       `┏━ P5 · 玩家人设 ━┓\n${maskLines.join('\n')}\n┗━━━━━━━━━━━━━━━━┛`
     );
+  } else if (world.defaultPlayerCognition?.trim()) {
+    sections.push(
+      `┏━ P5 · 默认玩家认知（用户未佩戴面具时生效） ━┓\n${evaluateStMacros(world.defaultPlayerCognition.trim(), ctx)}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
+    );
   }
 
-  // P6: 记忆区
+  // P6: 记忆区 + 物品栏现状
   const memLines: string[] = [];
   memLines.push(`[记忆区维护规则]\n${mem.rules?.trim() || DEFAULT_SIMULATOR_MEMORY_RULES}`);
   memLines.push(
@@ -574,11 +769,42 @@ export function buildSimulatorPromptMessages(params: {
       ? `[短期记忆]\n${mem.shortTerm.map((s) => `· ${s}`).join('\n')}`
       : '[短期记忆]\n（暂无）'
   );
+
+  // Inventory summary for AI
+  const ownedItems = branchInv.filter((i) => i.unlocked && !i.lost);
+  const lostItems = branchInv.filter((i) => i.lost);
+  const hiddenConditionDefs = (world.inventoryItems ?? []).filter(
+    (def) =>
+      def.unlockType === 'hidden_condition' &&
+      !branchInv.some((e) => e.itemId === def.id && e.unlocked)
+  );
+  if (ownedItems.length > 0 || lostItems.length > 0 || hiddenConditionDefs.length > 0) {
+    const invLines: string[] = [];
+    if (ownedItems.length > 0) {
+      invLines.push(
+        `当前玩家已持有物品：\n${ownedItems.map((i) => `· ${i.name}（${i.description}）`).join('\n')}`
+      );
+    }
+    if (lostItems.length > 0) {
+      invLines.push(
+        `已消耗/失去物品：${lostItems.map((i) => `${i.name}${i.lostReason ? `(${i.lostReason})` : ''}`).join('、')}`
+      );
+    }
+    if (hiddenConditionDefs.length > 0) {
+      invLines.push(
+        `未解锁待触发道具（不可提前剧透，仅当达成条件时可用 <ITEM_GET: 物品名 | 获得描述> 解锁发放）：\n${hiddenConditionDefs
+          .map((d) => `· ${d.name}｜触发条件：${d.unlockCondition || '关键剧情触发'}`)
+          .join('\n')}`
+      );
+    }
+    memLines.push(`[物品栏状态]\n${invLines.join('\n')}`);
+  }
+
   sections.push(
-    `┏━ P6 · 记忆区（已发生的事实，不可推翻） ━┓\n${memLines.join('\n\n')}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
+    `┏━ P6 · 记忆区与物品状态（已发生的事实，不可推翻） ━┓\n${memLines.join('\n\n')}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
   );
 
-  // P7: 行为约束 + <MEMORY> 协议 + 小说排版格式 + 防套取
+  // P7: 行为约束 + <MEMORY> 协议 + <ITEM> 协议 + 防套取
   const shortCount = mem.shortTerm.length;
   const archiveHint =
     shortCount >= 10
@@ -587,8 +813,12 @@ export function buildSimulatorPromptMessages(params: {
 
   const p7Blocks: string[] = [];
   p7Blocks.push(
-    '【记忆区自动维护·每轮回复末尾必须附带】\n' +
-      '在正文之后，附加如下结构化记忆块（页面会自动提取并折叠，不会直接显示在正文流中）：\n' +
+    '【记忆区与物品联动协议·在回复末尾附带】\n' +
+      '若本轮剧情中玩家明确获得了新物品、消耗/使用了持有物品、或物品被损毁/收回，可在 <MEMORY> 前附带：\n' +
+      '<ITEM_GET: 物品名称 | 富有氛围的获得描述>\n' +
+      '<ITEM_USE: 物品名称 | 使用情况>\n' +
+      '<ITEM_LOST: 物品名称 | 失去原因>\n\n' +
+      '每轮正文结束后，请附加以下结构化记忆块（页面会自动提取并折叠，不会显示在正文流中）：\n' +
       '<MEMORY>\n' +
       'SHORT: 本轮核心事件的一句话总结（不超过50字，使用具体角色名和玩家名）\n' +
       'NODE: （可选）仅当出现重大转折、关键约定或核心秘密揭露时写一句，否则省略整行\n' +
@@ -598,10 +828,8 @@ export function buildSimulatorPromptMessages(params: {
   );
 
   p7Blocks.push(
-    '【小说流输出格式要求】\n' +
-      '1. 若 P2 中没有特殊要求，默认使用沉浸式小说叙事风格，禁止提及自己是 AI、模型或系统。\n' +
-      '2. 对话台词请用「」包裹；角色心声或心理描写单独成行用（）包裹；关键提示或强调单独成行用【】包裹；叙述和动作环境描写直接分段输出。\n' +
-      '3. 禁止在正文中输出 <style>、<script>、<iframe> 或 CSS 代码块。'
+    '【渲染安全底线】\n' +
+      '禁止在回复中输出 <script>、<iframe> 或任何可执行脚本事件（如 onclick）。'
   );
 
   if (world.antiLeak !== false) {
@@ -617,7 +845,7 @@ export function buildSimulatorPromptMessages(params: {
   }
 
   sections.push(
-    `┏━ P7 · 行为约束与记忆协议 ━┓\n${p7Blocks.join('\n\n')}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
+    `┏━ P7 · 行为约束与结构化协议 ━┓\n${p7Blocks.join('\n\n')}\n┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛`
   );
 
   // Assemble system + conversation turns + depth injections
@@ -671,10 +899,12 @@ export function parseSimulatorAiOutput(rawReply: string): {
   displayContent: string;
   memUpdates: SimulatorMemoryUpdates;
   slots: Record<string, string>;
+  inventoryEvents: SimulatorTurnInventoryEvent[];
 } {
   let clean = stripReasoningBlocks(String(rawReply || ''));
   const memUpdates: SimulatorMemoryUpdates = { short: [], nodes: [] };
   const slots: Record<string, string> = {};
+  const inventoryEvents: SimulatorTurnInventoryEvent[] = [];
 
   // Parse <MEMORY>...</MEMORY>
   const memRe = /<MEMORY>([\s\S]*?)<\/MEMORY>/gi;
@@ -702,6 +932,22 @@ export function parseSimulatorAiOutput(rawReply: string): {
   }
   clean = clean.replace(/<MEMORY>[\s\S]*?<\/MEMORY>/gi, '').trim();
 
+  // Parse <ITEM_GET: name | detail> / <ITEM_USE: ...> / <ITEM_LOST: ...>
+  const itemTagRe = /<ITEM_(GET|USE|LOST|UPDATE)[:：]\s*([^>]+?)>/gi;
+  clean = clean.replace(itemTagRe, (_, rawAction: string, payload: string) => {
+    const parts = payload.split('|').map((p) => p.trim());
+    const name = parts[0] || '';
+    const detail = parts.slice(1).join(' | ').trim() || undefined;
+    if (name) {
+      inventoryEvents.push({
+        action: rawAction.toLowerCase() as SimulatorTurnInventoryEvent['action'],
+        name,
+        detail,
+      });
+    }
+    return '';
+  });
+
   // Parse <SLOT:name>...</SLOT:name>
   const slotRe = /<SLOT:([a-zA-Z0-9_-]+)>([\s\S]*?)<\/SLOT:\1>/gi;
   clean = clean.replace(slotRe, (_, slotName: string, slotBody: string) => {
@@ -714,7 +960,7 @@ export function parseSimulatorAiOutput(rawReply: string): {
   });
 
   clean = clean.replace(/\n{3,}/g, '\n\n').trim();
-  return { displayContent: clean, memUpdates, slots };
+  return { displayContent: clean, memUpdates, slots, inventoryEvents };
 }
 
 export function applySimulatorMemoryUpdates(
@@ -929,6 +1175,7 @@ export async function requestSimulatorAiReply(params: {
       displayContent: string;
       memUpdates: SimulatorMemoryUpdates;
       slots: Record<string, string>;
+      inventoryEvents: SimulatorTurnInventoryEvent[];
       compatApplied: string[];
     }
   | { ok: false; error: string }
@@ -1046,6 +1293,7 @@ export async function requestSimulatorAiReply(params: {
       displayContent,
       memUpdates: parsed.memUpdates,
       slots: parsed.slots,
+      inventoryEvents: parsed.inventoryEvents,
       compatApplied: lastCompat,
     };
   }

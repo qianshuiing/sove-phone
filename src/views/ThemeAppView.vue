@@ -44,6 +44,7 @@ import type {
   GlobalThemePreset,
   SplashEffectId,
 } from '../types/models';
+import { OFFICIAL_BRAND_ICON } from '../utils/brandIcons';
 import type { HomeAppId } from '../types/navigation';
 import {
   CHAT_BUBBLE_PRESET_TEMPLATES,
@@ -774,6 +775,18 @@ function selectSplashEffect(effectId: SplashEffectId) {
   splashDraft.value.effectId = effectId;
   updateMistSplashSettings({ effectId });
   notice.value = null;
+}
+
+function previewSplashEffect(effectId: SplashEffectId) {
+  splashDraft.value.effectId = effectId;
+  handleSaveSplashSettings(true);
+}
+
+function applyBrandIconToDesktopApp(src: string, appId: HomeAppId) {
+  iconPreviewErrorMap.value[appId] = false;
+  setCustomAppIcon(appId, src);
+  const appLabel = APP_ICON_ITEMS.find((item) => item.id === appId)?.label || '应用';
+  notice.value = { ok: true, text: `已将图标应用到桌面「${appLabel}」` };
 }
 
 function toggleSplashText(enabled: boolean) {
@@ -2268,6 +2281,49 @@ function handleResetSplashSettings() {
           @change="handleIconFileUpload"
         />
 
+        <!-- Official Brand App Icon -->
+        <div class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4">
+          <div class="flex items-center gap-3">
+            <div class="h-14 w-14 shrink-0 overflow-hidden rounded-2xl border border-theme-border bg-[#FAF9F7]">
+              <img
+                :src="OFFICIAL_BRAND_ICON.src"
+                :alt="OFFICIAL_BRAND_ICON.name"
+                referrerPolicy="no-referrer"
+                class="h-full w-full object-cover"
+                :class="OFFICIAL_BRAND_ICON.imageClass"
+              />
+            </div>
+            <div class="min-w-0 flex-1">
+              <h2 class="text-xs font-semibold text-theme-accent-deep">
+                小窝专属图标 · {{ OFFICIAL_BRAND_ICON.name }}
+              </h2>
+              <p class="mt-0.5 text-[11px] text-theme-ink-muted leading-snug">
+                {{ OFFICIAL_BRAND_ICON.description }}
+              </p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <select
+              :value="getMediaTargetApp(OFFICIAL_BRAND_ICON.src)"
+              aria-label="选择要替换桌面图标的应用"
+              class="min-h-[36px] min-w-0 flex-1 rounded-xl border border-theme-border bg-theme-bg px-2.5 text-[11px] text-theme-ink focus:outline-none"
+              @change="setMediaTargetApp(OFFICIAL_BRAND_ICON.src, ($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="app in APP_ICON_ITEMS" :key="app.id" :value="app.id">
+                应用到桌面图标：{{ app.label }}
+              </option>
+            </select>
+            <button
+              type="button"
+              class="min-h-[36px] shrink-0 rounded-xl bg-theme-accent px-3 text-[11px] font-medium text-theme-on-accent whitespace-nowrap"
+              @click="applyBrandIconToDesktopApp(OFFICIAL_BRAND_ICON.src, getMediaTargetApp(OFFICIAL_BRAND_ICON.src))"
+            >
+              设为图标
+            </button>
+          </div>
+        </div>
+
         <!-- Extracted Theme Media Picker (Icons Tab) -->
         <div
           v-if="allExtractedThemeMedia.length > 0"
@@ -2411,9 +2467,18 @@ function handleResetSplashSettings() {
       <!-- TAB 5: 开屏动画自定义美化（效果 + 壁纸 + 文字）-->
       <!-- ========================================== -->
       <template v-else>
-        <!-- 开屏效果选择（类似主题色块 + 名称） -->
+        <!-- 开屏效果选择（3 款开屏样式切换与一键试看） -->
         <div class="space-y-2">
-          <p class="px-1 text-xs font-medium text-theme-accent-deep">开屏效果</p>
+          <div class="flex items-center justify-between px-1">
+            <p class="text-xs font-medium text-theme-accent-deep">开屏效果（点击选择，点试看预览）</p>
+            <button
+              type="button"
+              class="text-[11px] font-medium text-theme-accent-deep hover:underline"
+              @click="previewSplashEffect('brand_badge')"
+            >
+              试看第 3 个徽章开屏
+            </button>
+          </div>
           <div class="grid grid-cols-3 gap-2.5">
             <button
               v-for="effect in SPLASH_EFFECT_PRESETS"
@@ -2446,6 +2511,8 @@ function handleResetSplashSettings() {
             </button>
           </div>
         </div>
+
+        <!-- 开屏壁纸与文字自定义 -->
 
         <div class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4 pb-5">
           <div>

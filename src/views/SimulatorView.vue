@@ -161,6 +161,8 @@ function createEmptyWorld(): SimulatorWorldData {
     name: '',
     summary: '',
     authorNote: '',
+    defaultPlayerCognition: '',
+    ageRating: 'all',
     styleOutputNote: '',
     cover: '',
     tags: [],
@@ -169,6 +171,8 @@ function createEmptyWorld(): SimulatorWorldData {
     alternateGreetings: [],
     activeGreetingIndex: 0,
     statusBars: [],
+    commandPanels: [],
+    inventoryItems: [],
     systemInstruction: '',
     worldBook: {
       id: `wb_${now}_${Math.random().toString(36).slice(2, 7)}`,
