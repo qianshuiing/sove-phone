@@ -1368,6 +1368,8 @@ export interface SimulatorWorldExportSource {
   id: string;
   name: string;
   summary: string;
+  authorNote?: string;
+  styleOutputNote?: string;
   cover: string;
   tags: string[];
   characters: Array<{ id: string; name: string; description: string }>;
@@ -1377,8 +1379,11 @@ export interface SimulatorWorldExportSource {
   statusBars: Array<{ id: string; label: string; value: string }>;
   systemInstruction: string;
   worldBook: WorldBook;
+  extraWorldBookIds?: string[];
   regexScripts?: StRegexScript[];
   winLossRules: string;
+  antiLeak?: boolean;
+  displaySettings?: SimulatorWorldData['displaySettings'];
   sourceCard?: CharacterCard;
 }
 
@@ -1518,6 +1523,8 @@ export function rawCardToSimulatorWorld(
       id: createId('world'),
       name: String(simWorld.name || cardData.name || fallbackName).trim() || fallbackName,
       summary: String(simWorld.summary || cardData.creator_notes || ''),
+      authorNote: String(simWorld.authorNote ?? cardData.creator_notes ?? ''),
+      styleOutputNote: String(simWorld.styleOutputNote ?? ''),
       cover: resolvedCover,
       tags: Array.isArray(simWorld.tags)
         ? simWorld.tags.map(String)
@@ -1545,11 +1552,18 @@ export function rawCardToSimulatorWorld(
         : [],
       systemInstruction: String(simWorld.systemInstruction ?? cardData.system_prompt ?? ''),
       worldBook: restoredWb,
+      extraWorldBookIds: Array.isArray(simWorld.extraWorldBookIds)
+        ? simWorld.extraWorldBookIds.map(String).filter(Boolean)
+        : [],
       regexScripts:
         regexScripts.length > 0
           ? regexScripts
           : normalizeImportedRegexScripts(simWorld.regexScripts),
       winLossRules: String(simWorld.winLossRules ?? cardData.scenario ?? ''),
+      antiLeak: simWorld.antiLeak !== false,
+      ...(simWorld.displaySettings && typeof simWorld.displaySettings === 'object'
+        ? { displaySettings: simWorld.displaySettings }
+        : {}),
       selectedApiId: '',
       selectedPresetId: '',
       selectedMaskId: '',
@@ -1639,6 +1653,8 @@ export function rawCardToSimulatorWorld(
     id: createId('world'),
     name: cardData.name.trim() || fallbackName,
     summary,
+    authorNote: cardData.creator_notes.trim(),
+    styleOutputNote: '',
     cover: resolvedCover,
     tags: [...(cardData.tags ?? [])].filter(Boolean),
     characters,
@@ -1648,8 +1664,10 @@ export function rawCardToSimulatorWorld(
     statusBars: [],
     systemInstruction: systemParts.join('\n\n'),
     worldBook,
+    extraWorldBookIds: [],
     regexScripts,
     winLossRules: '',
+    antiLeak: true,
     selectedApiId: '',
     selectedPresetId: '',
     selectedMaskId: '',
@@ -1717,6 +1735,8 @@ export function buildSimulatorWorldCardPayload(world: SimulatorWorldExportSource
     id: world.id,
     name: world.name || '未命名世界',
     summary: world.summary || '',
+    authorNote: world.authorNote || '',
+    styleOutputNote: world.styleOutputNote || '',
     tags: [...world.tags],
     characters: world.characters.map((c) => ({
       id: c.id,
@@ -1746,10 +1766,13 @@ export function buildSimulatorWorldCardPayload(world: SimulatorWorldExportSource
       })),
       updatedAt: world.worldBook.updatedAt,
     },
+    extraWorldBookIds: Array.isArray(world.extraWorldBookIds) ? [...world.extraWorldBookIds] : [],
     regexScripts: Array.isArray(world.regexScripts)
       ? world.regexScripts.map((r) => ({ ...r }))
       : [],
     winLossRules: world.winLossRules || '',
+    antiLeak: world.antiLeak !== false,
+    ...(world.displaySettings ? { displaySettings: { ...world.displaySettings } } : {}),
   };
 
   const characterBook =

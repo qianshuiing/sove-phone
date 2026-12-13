@@ -202,8 +202,12 @@ function getStoryCardStyle(role: 'user' | 'character'): Record<string, string | 
   const customCss = scopedMufyRoomCss.value;
   const hasCustomCardBg =
     role === 'user'
-      ? /\.story-card-user[^}]*background(?:-color|-image)?\s*:/i.test(customCss)
-      : /\.story-card(?:-ai)?[^}]*background(?:-color|-image)?\s*:/i.test(customCss);
+      ? /(?:\.story-card-user|\.story-card\b)[^}]*background(?:-color|-image)?\s*:/i.test(customCss)
+      : /(?:\.story-card-ai|\.story-card\b)[^}]*background(?:-color|-image)?\s*:/i.test(customCss);
+  const hasCustomCardBorder =
+    role === 'user'
+      ? /(?:\.story-card-user|\.story-card\b)[^}]*border(?:-color)?\s*:/i.test(customCss)
+      : /(?:\.story-card-ai|\.story-card\b)[^}]*border(?:-color)?\s*:/i.test(customCss);
 
   const visualBg =
     role === 'user' ? syncedChatVisual.value?.userBubbleBg : syncedChatVisual.value?.charBubbleBg;
@@ -215,9 +219,12 @@ function getStoryCardStyle(role: 'user' | 'character'): Record<string, string | 
 
   return {
     backgroundColor: hasCustomCardBg ? undefined : resolvedBg,
-    borderColor: activeTheme.value.border,
+    borderColor: hasCustomCardBorder
+      ? undefined
+      : syncedChatVisual.value?.borderColor || activeTheme.value.border,
     color: visualText || activeTheme.value.text,
     borderRadius: syncedChatVisual.value ? `${syncedChatVisual.value.bubbleRadius}px` : undefined,
+    fontFamily: syncedChatVisual.value?.fontFamily || undefined,
     backdropFilter: isTranslucent ? 'blur(10px)' : undefined,
     WebkitBackdropFilter: isTranslucent ? 'blur(10px)' : undefined,
   };
@@ -1284,7 +1291,7 @@ async function handleSummarizeNow() {
         :style="{
           backgroundColor:
             scopedMufyRoomCss || (syncedChatVisual && isSafeMediaUrl(syncedChatVisual.wallpaperUrl))
-              ? 'transparent'
+              ? undefined
               : activeTheme.surface,
         }"
       >
@@ -1356,15 +1363,21 @@ async function handleSummarizeNow() {
           :style="getStoryCardStyle(msg.senderRole)"
         >
           <!-- Card Header -->
-          <div class="mb-2.5 flex items-center justify-between gap-2 border-b pb-2" :style="{ borderColor: activeTheme.border }">
+          <div
+            class="mb-2.5 flex items-center justify-between gap-2 border-b pb-2"
+            :style="{ borderColor: syncedChatVisual?.borderColor || activeTheme.border }"
+          >
             <div class="flex min-w-0 items-center gap-2">
               <span
                 class="story-sender-name text-xs font-semibold truncate"
-                :style="{ color: activeTheme.accent }"
+                :style="{ color: syncedChatVisual?.quoteTextColor || activeTheme.accent }"
               >
                 {{ msg.senderRole === 'user' ? (effectiveUserMask?.name?.trim() || '我的行动 / 话语') : msg.senderName }}
               </span>
-              <span class="text-[11px]" :style="{ color: activeTheme.muted }">
+              <span
+                class="text-[11px] opacity-65"
+                :style="syncedChatVisual?.charBubbleText ? undefined : { color: activeTheme.muted }"
+              >
                 · {{ new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) }}
               </span>
             </div>
@@ -1447,8 +1460,11 @@ async function handleSummarizeNow() {
           <!-- Message Action Bar (Compact in Immersive Mode) -->
           <div
             v-if="!activeRoomSettings.immersiveMode"
-            class="mt-3 flex flex-wrap items-center justify-end gap-1.5 border-t pt-2.5 text-[11px]"
-            :style="{ borderColor: activeTheme.border, color: activeTheme.muted }"
+            class="mt-3 flex flex-wrap items-center justify-end gap-1.5 border-t pt-2.5 text-[11px] opacity-80"
+            :style="{
+              borderColor: syncedChatVisual?.borderColor || activeTheme.border,
+              color: syncedChatVisual?.charBubbleText ? undefined : activeTheme.muted,
+            }"
           >
             <button
               type="button"

@@ -58,6 +58,8 @@ function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
     id: source.id,
     name: source.name,
     summary: source.summary,
+    authorNote: source.authorNote || '',
+    styleOutputNote: source.styleOutputNote || '',
     cover: source.cover,
     tags: [...source.tags],
     characters: source.characters.map((c) => ({ ...c })),
@@ -81,10 +83,15 @@ function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
       })),
       updatedAt: source.worldBook.updatedAt,
     },
+    extraWorldBookIds: Array.isArray(source.extraWorldBookIds)
+      ? [...source.extraWorldBookIds]
+      : [],
     regexScripts: Array.isArray(source.regexScripts)
       ? source.regexScripts.map(cloneRegexScript)
       : [],
     winLossRules: source.winLossRules,
+    antiLeak: source.antiLeak !== false,
+    ...(source.displaySettings ? { displaySettings: { ...source.displaySettings } } : {}),
     selectedApiId: source.selectedApiId || '',
     selectedPresetId: source.selectedPresetId || '',
     selectedMaskId: source.selectedMaskId || '',
@@ -224,20 +231,16 @@ function removeEntryKey(entry: WorldBookEntry, type: 'keys' | 'secondaryKeys', k
   entry[type] = entry[type].filter((k) => k !== key);
 }
 
-function applySharedWorldBook(bookId: string) {
-  const target = worldBooks.value.find((b) => b.id === bookId);
-  if (!target) return;
-  draft.value.worldBook = {
-    ...target,
-    tags: [...target.tags],
-    entries: target.entries.map((entry) => ({
-      ...entry,
-      keys: [...entry.keys],
-      secondaryKeys: [...entry.secondaryKeys],
-    })),
-  };
-  wbImportError.value = '';
-  wbImportNotice.value = `已关联共享世界书「${target.name || '未命名世界书'}」`;
+function toggleExtraWorldBook(bookId: string) {
+  if (!Array.isArray(draft.value.extraWorldBookIds)) {
+    draft.value.extraWorldBookIds = [];
+  }
+  const idx = draft.value.extraWorldBookIds.indexOf(bookId);
+  if (idx >= 0) {
+    draft.value.extraWorldBookIds.splice(idx, 1);
+  } else {
+    draft.value.extraWorldBookIds.push(bookId);
+  }
 }
 
 async function handleImportWorldBookFile(event: Event) {
@@ -310,7 +313,7 @@ function handleSave() {
 <template>
   <section
     aria-label="编辑世界"
-    class="absolute inset-0 z-20 flex flex-col bg-theme-bg text-theme-ink"
+    class="absolute inset-0 z-40 flex flex-col bg-theme-bg text-theme-ink"
   >
     <!-- Top Header -->
     <header class="flex h-11 shrink-0 items-center justify-between border-b border-theme-border bg-theme-bg px-3">
@@ -439,6 +442,43 @@ function handleSave() {
             placeholder="输入世界简介..."
             class="mt-1.5 w-full rounded-xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
+        </div>
+
+        <!-- 作者寄语 / 游玩提示 -->
+        <div>
+          <label class="block text-xs font-medium text-theme-accent-deep">
+            作者寄语 / 游玩提示（详情页与开局可见，不参与提示词）
+          </label>
+          <textarea
+            v-model="draft.authorNote"
+            rows="3"
+            placeholder="例如：游玩注意事项、推荐人称、背景说明..."
+            class="mt-1.5 w-full rounded-xl border border-theme-border bg-theme-surface-soft p-3 text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+          />
+        </div>
+
+        <!-- 防套取设定保护 -->
+        <div class="flex min-h-[44px] items-center justify-between gap-3 rounded-xl border border-theme-border bg-theme-surface-soft px-3 py-2">
+          <div>
+            <p class="text-xs font-medium text-theme-ink">防套取设定保护</p>
+            <p class="text-[11px] text-theme-ink-muted">
+              防止用户诱导 AI 输出提示词、世界书或跳出角色。
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            :aria-checked="draft.antiLeak !== false"
+            aria-label="防套取设定保护"
+            class="relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full p-0.5 transition-colors duration-200 ease-out"
+            :class="draft.antiLeak !== false ? 'bg-theme-accent' : 'bg-theme-border'"
+            @click="draft.antiLeak = draft.antiLeak === false"
+          >
+            <span
+              class="pointer-events-none inline-block h-5 w-5 rounded-full bg-theme-bg shadow-xs transition-transform duration-200"
+              :class="draft.antiLeak !== false ? 'translate-x-5' : 'translate-x-0'"
+            />
+          </button>
         </div>
 
         <!-- 标签 -->
@@ -663,18 +703,33 @@ function handleSave() {
         </div>
       </div>
 
-      <!-- 5. 系统指令（含卡内独立正则脚本） -->
+      <!-- 5. 系统指令与文风（含卡内独立正则脚本） -->
       <div v-else-if="activeSection === 'instruction'" class="space-y-4">
         <div class="space-y-2">
           <label class="block text-xs font-medium text-theme-accent-deep">
-            系统指令
+            文风与输出设定（P2 · 可选）
+          </label>
+          <p class="text-[11px] text-theme-ink-muted">
+            指定人称、文风、对话比例或输出长度要求；留空则默认第三人称沉浸小说叙事。
+          </p>
+          <textarea
+            v-model="draft.styleOutputNote"
+            rows="4"
+            placeholder="例如：第三人称细腻叙事，每次回复 400-800 字，多描写动作与微表情..."
+            class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+          />
+        </div>
+
+        <div class="space-y-2">
+          <label class="block text-xs font-medium text-theme-accent-deep">
+            系统指令（P3）
           </label>
           <p class="text-[11px] text-theme-ink-muted">
             告诉 AI 怎么样扮演、整体基调以及故事如何发展。
           </p>
           <textarea
             v-model="draft.systemInstruction"
-            rows="9"
+            rows="8"
             placeholder="输入系统指令..."
             class="w-full rounded-2xl border border-theme-border bg-theme-surface-soft p-3 text-sm leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
           />
@@ -734,20 +789,67 @@ function handleSave() {
         </div>
       </div>
 
-      <!-- 6. 世界书（与酒馆格式兼容，仅在当前模拟器卡片内独立使用） -->
+      <!-- 6. 双层世界书（卡内自带 + 额外多选挂载公共世界书） -->
       <div v-else-if="activeSection === 'worldbook'" class="space-y-4">
         <input
           ref="wbFileInput"
           type="file"
-          accept=".json,.png"
+          accept=".json,.png,.txt"
           class="hidden"
           @change="handleImportWorldBookFile"
         />
 
-        <!-- Import & Add Actions -->
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <p class="text-xs text-theme-ink-muted">
-            当前卡片独立世界书（支持导入酒馆，不改动小手机公共库）
+        <!-- 额外挂载公共世界书（多选） -->
+        <div class="rounded-2xl border border-theme-border bg-theme-surface-soft p-3.5">
+          <div class="flex items-center justify-between gap-2">
+            <div>
+              <p class="text-xs font-semibold text-theme-accent-deep">
+                额外挂载公共世界书（可多选 · 与卡内世界书叠加生效）
+              </p>
+              <p class="mt-0.5 text-[11px] text-theme-ink-muted">
+                已勾选 {{ draft.extraWorldBookIds?.length ?? 0 }} 本，所有存档分支默认继承；不会覆盖卡内自带世界书。
+              </p>
+            </div>
+          </div>
+
+          <div
+            v-if="worldBooks.length === 0"
+            class="mt-2.5 rounded-xl border border-dashed border-theme-border bg-theme-bg px-3 py-3 text-center text-[11px] text-theme-ink-muted"
+          >
+            公共世界书库暂无内容，可先在小手机「世界书」中添加或导入 .json/.txt。
+          </div>
+
+          <div v-else class="mt-2.5 space-y-1.5">
+            <label
+              v-for="wb in worldBooks"
+              :key="wb.id"
+              class="flex min-h-[38px] cursor-pointer items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs transition-colors"
+              :class="
+                draft.extraWorldBookIds?.includes(wb.id)
+                  ? 'border-theme-accent-deep bg-theme-tint text-theme-ink'
+                  : 'border-theme-border bg-theme-bg text-theme-ink-muted hover:bg-theme-tint-hover'
+              "
+            >
+              <span class="flex min-w-0 items-center gap-2">
+                <input
+                  type="checkbox"
+                  :checked="draft.extraWorldBookIds?.includes(wb.id)"
+                  class="h-4 w-4 rounded border-theme-border accent-theme-accent-deep"
+                  @change="toggleExtraWorldBook(wb.id)"
+                />
+                <span class="truncate font-medium">{{ wb.name || '未命名世界书' }}</span>
+              </span>
+              <span class="shrink-0 text-[11px] tabular-nums opacity-75">
+                {{ wb.entries.length }} 条
+              </span>
+            </label>
+          </div>
+        </div>
+
+        <!-- Import & Add Actions for Built-in Card WorldBook -->
+        <div class="flex flex-wrap items-center justify-between gap-2 border-t border-theme-border pt-3">
+          <p class="text-xs font-semibold text-theme-accent-deep">
+            卡内自带世界书（随卡保存 · 支持 .json / .png / .txt 导入）
           </p>
           <div class="flex items-center gap-1.5">
             <button
@@ -756,7 +858,7 @@ function handleSave() {
               @click="wbFileInput?.click()"
             >
               <FileUp :size="13" />
-              <span>导入酒馆</span>
+              <span>导入到卡内</span>
             </button>
             <button
               type="button"
@@ -767,22 +869,6 @@ function handleSave() {
               <span>添加条目</span>
             </button>
           </div>
-        </div>
-
-        <!-- Shared WorldBook Quick Selector -->
-        <div v-if="worldBooks.length > 0" class="rounded-2xl border border-theme-border bg-theme-surface-soft p-3">
-          <label class="block text-[11px] font-medium text-theme-accent-deep">
-            从共享世界书库选用（数据与小手机互通）
-          </label>
-          <select
-            class="mt-1.5 min-h-[36px] w-full rounded-xl border border-theme-border bg-theme-bg px-2.5 text-xs text-theme-ink focus:border-theme-accent focus:outline-none"
-            @change="applySharedWorldBook(($event.target as HTMLSelectElement).value)"
-          >
-            <option value="">选择已有世界书...</option>
-            <option v-for="wb in worldBooks" :key="wb.id" :value="wb.id">
-              {{ wb.name || '未命名世界书' }}（{{ wb.entries.length }} 条）
-            </option>
-          </select>
         </div>
 
         <p

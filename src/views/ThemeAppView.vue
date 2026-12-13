@@ -40,6 +40,7 @@ import type {
   ChatThemePreset,
   CustomWidgetTemplate,
   DesktopIconVisualStyle,
+  ExtractedThemeMediaItem,
   GlobalThemePreset,
   SplashEffectId,
 } from '../types/models';
@@ -53,9 +54,12 @@ import {
   detectSillyTavernThemeJson,
   exportChatThemeJson,
   exportGlobalThemeJson,
+  extractMediaAssetsFromThemePreset,
   GLOBAL_THEME_STARTER_CSS,
+  isSafeCssGradient,
   isSafeMediaUrl,
   parseChatThemeImportJson,
+  parseCssColor,
   parseGlobalThemeImportJson,
   resolveChatVisual,
   resolveGlobalVisual,
@@ -158,6 +162,154 @@ const selectedChatTheme = computed<ChatThemePreset | null>(() => {
 });
 
 const selectedChatVisual = computed(() => resolveChatVisual(selectedChatTheme.value));
+
+// Extracted media gallery state (shared across Global / Chat / Icons tabs)
+const failedMediaUrlMap = ref<Record<string, boolean>>({});
+const mediaTargetAppMap = ref<Record<string, HomeAppId>>({});
+
+const selectedGlobalExtractedMedia = computed<ExtractedThemeMediaItem[]>(() =>
+  extractMediaAssetsFromThemePreset(selectedGlobalTheme.value)
+);
+
+const selectedChatExtractedMedia = computed<ExtractedThemeMediaItem[]>(() =>
+  extractMediaAssetsFromThemePreset(selectedChatTheme.value)
+);
+
+const allExtractedThemeMedia = computed<ExtractedThemeMediaItem[]>(() => {
+  const out: ExtractedThemeMediaItem[] = [];
+  const seen = new Set<string>();
+  const pushList = (list: ExtractedThemeMediaItem[]) => {
+    for (const item of list) {
+      if (seen.has(item.url)) continue;
+      seen.add(item.url);
+      out.push(item);
+    }
+  };
+  if (selectedGlobalTheme.value) {
+    pushList(extractMediaAssetsFromThemePreset(selectedGlobalTheme.value));
+  }
+  if (selectedChatTheme.value) {
+    pushList(extractMediaAssetsFromThemePreset(selectedChatTheme.value));
+  }
+  for (const g of globalThemes.value) {
+    pushList(extractMediaAssetsFromThemePreset(g));
+  }
+  for (const c of chatThemes.value) {
+    pushList(extractMediaAssetsFromThemePreset(c));
+  }
+  return out;
+});
+
+function getMediaTargetApp(url: string): HomeAppId {
+  return mediaTargetAppMap.value[url] ?? 'chat';
+}
+
+function setMediaTargetApp(url: string, appId: string) {
+  mediaTargetAppMap.value[url] = appId as HomeAppId;
+}
+
+function markMediaBroken(url: string) {
+  failedMediaUrlMap.value[url] = true;
+}
+
+function formatMediaUrlCaption(url: string): string {
+  if (url.startsWith('data:image/')) return '内嵌 Base64 图片';
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname + (parsed.pathname.length > 18 ? `${parsed.pathname.slice(0, 18)}…` : parsed.pathname);
+  } catch {
+    return url.slice(0, 32);
+  }
+}
+
+function getPreviewIconFrameStyle(): Record<string, string> {
+  const visual = selectedGlobalVisual.value;
+  const palette = selectedGlobalPalette.value;
+  const radiusStr = `${Math.max(0, Math.min(20, visual.iconRadius))}px`;
+
+  if (visual.iconBgColor) {
+    const c = parseCssColor(visual.iconBgColor);
+    const isDarkBg = c
+      ? 0.2126 * (c.r / 255) + 0.7152 * (c.g / 255) + 0.0722 * (c.b / 255) < 0.48
+      : false;
+    return {
+      borderRadius: radiusStr,
+      backgroundColor: visual.iconBgColor,
+      borderColor: visual.iconBorderColor || palette.accentBorder,
+      color: isDarkBg ? '#F4F6F9' : palette.accentDeep,
+      boxShadow: visual.iconShadowCss || undefined,
+      backdropFilter: c && c.a < 0.96 ? 'blur(8px)' : undefined,
+    };
+  }
+
+  if (visual.iconStyle === 'glass') {
+    return {
+      borderRadius: radiusStr,
+      backgroundColor: 'rgba(255,255,255,0.68)',
+      borderColor: visual.iconBorderColor || 'rgba(255,255,255,0.82)',
+      color: palette.ink,
+      boxShadow: visual.iconShadowCss || undefined,
+      backdropFilter: 'blur(8px)',
+    };
+  }
+
+  if (visual.iconStyle === 'outline') {
+    return {
+      borderRadius: radiusStr,
+      backgroundColor: palette.bg,
+      borderColor: visual.iconBorderColor || palette.accent,
+      color: palette.accentDeep,
+      boxShadow: visual.iconShadowCss || undefined,
+    };
+  }
+
+  return {
+    borderRadius: radiusStr,
+    backgroundColor: palette.accent,
+    borderColor: visual.iconBorderColor || palette.accentBorder,
+    color: palette.onAccent,
+    boxShadow: visual.iconShadowCss || undefined,
+  };
+}
+
+function hasCustomGlobalIconFrame(): boolean {
+  const v = selectedGlobalVisual.value;
+  return Boolean(v.iconRadius !== 18 || v.iconBorderColor || v.iconBgColor || v.iconShadowCss);
+}
+
+function applyExtractedMediaToDesktopWallpaper(url: string) {
+  const target =
+    selectedGlobalTheme.value ??
+    globalThemes.value.find((t) => t.id === activeGlobalThemeId.value) ??
+    globalThemes.value[0];
+  if (!target) return;
+  target.wallpaperUrl = url;
+  saveGlobalTheme({ ...target });
+  setActiveGlobalTheme(target.id);
+  editingGlobalId.value = target.id;
+  notice.value = { ok: true, text: `已将提取图片设为「${target.name}」的桌面壁纸` };
+}
+
+function applyExtractedMediaToChatWallpaper(url: string) {
+  const target = selectedChatTheme.value ?? chatThemes.value[0];
+  if (!target) return;
+  editingChatThemeId.value = target.id;
+  const nextVisual = {
+    ...resolveChatVisual(target),
+    wallpaperUrl: url,
+  };
+  target.visual = nextVisual;
+  saveChatTheme({ ...target });
+  notice.value = { ok: true, text: `已将提取图片设为「${target.name}」的聊天壁纸` };
+}
+
+function applyExtractedMediaToAppIcon(url: string) {
+  const appId = getMediaTargetApp(url);
+  iconPreviewErrorMap.value[appId] = false;
+  setCustomAppIcon(appId, url);
+  const appLabel = APP_ICON_ITEMS.find((item) => item.id === appId)?.label || '应用';
+  notice.value = { ok: true, text: `已将提取图片设为「${appLabel}」桌面图标` };
+}
 
 // Custom widget editor
 const WIDGET_SIZE_PRESETS: Array<{ w: number; h: number; label: string }> = [
@@ -348,15 +500,20 @@ function tryImportSillyTavernTheme(rawText: string): boolean {
     parsed as Record<string, unknown>,
     (prefix) => createId(prefix)
   );
+  failedMediaUrlMap.value = {};
   saveGlobalTheme(globalTheme);
   setActiveGlobalTheme(globalTheme.id);
   editingGlobalId.value = globalTheme.id;
   saveChatTheme(chatTheme);
   editingChatThemeId.value = chatTheme.id;
   const rawName = String((parsed as Record<string, unknown>).name || '酒馆主题').trim();
+  const extractedCount = globalTheme.extractedMedia?.length ?? 0;
+  const extras: string[] = ['色板', '图标外框'];
+  if (globalTheme.visual?.backgroundGradient) extras.push('渐变背景');
+  if (extractedCount > 0) extras.push(`${extractedCount} 张附图素材`);
   notice.value = {
     ok: true,
-    text: `已同步导入酒馆主题「${rawName}」为桌面全局主题与聊天皮肤`,
+    text: `已导入酒馆主题「${rawName}」：桌面已同步${extras.join('、')}（防变形）`,
   };
   return true;
 }
@@ -779,6 +936,12 @@ function handleResetSplashSettings() {
           :style="{ backgroundColor: selectedGlobalPalette.bg }"
         >
           <div
+            v-if="selectedGlobalVisual.backgroundGradient && isSafeCssGradient(selectedGlobalVisual.backgroundGradient)"
+            aria-hidden="true"
+            class="pointer-events-none absolute inset-0 transition-all duration-200"
+            :style="{ background: selectedGlobalVisual.backgroundGradient }"
+          />
+          <div
             v-if="isSafeMediaUrl(selectedGlobalTheme.wallpaperUrl)"
             aria-hidden="true"
             class="pointer-events-none absolute inset-0 bg-cover bg-center transition-all duration-200"
@@ -814,27 +977,8 @@ function handleResetSplashSettings() {
                 class="flex flex-col items-center gap-1"
               >
                 <span
-                  class="flex h-10 w-10 items-center justify-center rounded-2xl border transition-all"
-                  :style="
-                    selectedGlobalVisual.iconStyle === 'glass'
-                      ? {
-                          backgroundColor: 'rgba(255,255,255,0.68)',
-                          borderColor: 'rgba(255,255,255,0.82)',
-                          color: selectedGlobalPalette.ink,
-                          backdropFilter: 'blur(8px)',
-                        }
-                      : selectedGlobalVisual.iconStyle === 'outline'
-                        ? {
-                            backgroundColor: selectedGlobalPalette.bg,
-                            borderColor: selectedGlobalPalette.accent,
-                            color: selectedGlobalPalette.accentDeep,
-                          }
-                        : {
-                            backgroundColor: selectedGlobalPalette.accent,
-                            borderColor: selectedGlobalPalette.accentBorder,
-                            color: selectedGlobalPalette.onAccent,
-                          }
-                  "
+                  class="flex h-10 w-10 items-center justify-center border transition-all"
+                  :style="getPreviewIconFrameStyle()"
                 >
                   <Palette v-if="label === '美化'" :size="16" />
                   <MessageCircle v-else-if="label === '聊天'" :size="16" />
@@ -970,7 +1114,36 @@ function handleResetSplashSettings() {
             </div>
           </div>
 
-          <!-- Wallpaper + Blur & Scrim Controls -->
+          <!-- Icon Frame Radius & Reset (synced from SillyTavern or manual) -->
+          <div class="space-y-2 border-t border-theme-border pt-3">
+            <div class="flex items-center justify-between gap-2">
+              <div class="flex items-center gap-2 text-xs font-medium text-theme-accent-deep">
+                <span>图标外框圆角</span>
+                <span class="font-mono text-[11px] text-theme-ink-muted tabular-nums">
+                  {{ selectedGlobalVisual.iconRadius }}px
+                </span>
+              </div>
+              <button
+                v-if="hasCustomGlobalIconFrame()"
+                type="button"
+                class="flex items-center gap-1 text-[11px] text-theme-ink-muted hover:text-theme-ink whitespace-nowrap"
+                @click="patchSelectedGlobalVisual({ iconRadius: 18, iconBorderColor: '', iconBgColor: '', iconShadowCss: '' })"
+              >
+                <RotateCcw :size="11" />
+                <span>还原图标框默认</span>
+              </button>
+            </div>
+            <input
+              type="range"
+              min="0"
+              max="22"
+              :value="selectedGlobalVisual.iconRadius"
+              class="w-full accent-theme-accent"
+              @input="patchSelectedGlobalVisual({ iconRadius: Number(($event.target as HTMLInputElement).value) })"
+            />
+          </div>
+
+          <!-- Wallpaper + Gradient + Blur & Scrim Controls -->
           <div class="space-y-2.5 border-t border-theme-border pt-3">
             <div class="flex items-center justify-between">
               <label class="text-xs font-medium text-theme-accent-deep">桌面壁纸与磨砂</label>
@@ -983,6 +1156,30 @@ function handleResetSplashSettings() {
                 清除壁纸
               </button>
             </div>
+
+            <div
+              v-if="selectedGlobalVisual.backgroundGradient"
+              class="flex items-center justify-between gap-2 rounded-xl border border-theme-border bg-theme-surface-soft/80 px-2.5 py-2"
+            >
+              <div class="flex min-w-0 items-center gap-2">
+                <span
+                  aria-hidden="true"
+                  class="h-6 w-6 shrink-0 rounded-lg border border-theme-border"
+                  :style="{ background: selectedGlobalVisual.backgroundGradient }"
+                />
+                <span class="truncate text-[11px] font-medium text-theme-ink">
+                  已启用酒馆主题渐变背景
+                </span>
+              </div>
+              <button
+                type="button"
+                class="shrink-0 text-[11px] font-medium text-[#8C453E] whitespace-nowrap"
+                @click="patchSelectedGlobalVisual({ backgroundGradient: '' })"
+              >
+                清除渐变
+              </button>
+            </div>
+
             <div class="flex gap-2">
               <input
                 v-model="selectedGlobalTheme.wallpaperUrl"
@@ -1107,6 +1304,85 @@ function handleResetSplashSettings() {
             </button>
           </div>
         </div>
+
+        <!-- Extracted Theme Media Gallery (Global Tab) -->
+        <div
+          v-if="selectedGlobalExtractedMedia.length > 0"
+          class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-xs font-semibold text-theme-accent-deep">主题图片素材提取区</h2>
+            <span class="text-[11px] text-theme-ink-muted tabular-nums">
+              {{ selectedGlobalExtractedMedia.length }} 项
+            </span>
+          </div>
+          <div class="space-y-2.5">
+            <div
+              v-for="media in selectedGlobalExtractedMedia"
+              :key="`gmedia_${media.url}`"
+              class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface-soft/75 p-2.5"
+            >
+              <div class="flex items-center gap-2.5">
+                <div class="flex h-13 w-13 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-theme-border bg-theme-bg">
+                  <img
+                    v-if="!failedMediaUrlMap[media.url]"
+                    :src="media.url"
+                    :alt="media.sourceLabel"
+                    referrerPolicy="no-referrer"
+                    class="h-full w-full object-cover"
+                    @error="markMediaBroken(media.url)"
+                  />
+                  <span v-else class="px-1 text-center text-[10px] font-medium text-[#8C453E]">失效</span>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <p class="text-xs font-medium text-theme-ink truncate">{{ media.sourceLabel }}</p>
+                  <p class="mt-0.5 truncate font-mono text-[10px] text-theme-ink-muted">
+                    {{ formatMediaUrlCaption(media.url) }}
+                  </p>
+                  <p v-if="failedMediaUrlMap[media.url]" class="mt-0.5 text-[10px] font-medium text-[#8C453E]">
+                    外链已失效或被图床拦截（无法设为壁纸/图标）
+                  </p>
+                </div>
+              </div>
+
+              <div v-if="!failedMediaUrlMap[media.url]" class="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  class="min-h-[32px] rounded-xl border border-theme-border bg-theme-tint px-2.5 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover whitespace-nowrap"
+                  @click="applyExtractedMediaToDesktopWallpaper(media.url)"
+                >
+                  设为桌面壁纸
+                </button>
+                <button
+                  type="button"
+                  class="min-h-[32px] rounded-xl border border-theme-border bg-theme-surface px-2.5 text-[11px] font-medium text-theme-ink hover:bg-theme-tint whitespace-nowrap"
+                  @click="applyExtractedMediaToChatWallpaper(media.url)"
+                >
+                  设为聊天壁纸
+                </button>
+                <div class="ml-auto flex items-center gap-1">
+                  <select
+                    :value="getMediaTargetApp(media.url)"
+                    aria-label="选择要替换图标的应用"
+                    class="min-h-[32px] rounded-xl border border-theme-border bg-theme-surface px-2 text-[11px] text-theme-ink focus:outline-none"
+                    @change="setMediaTargetApp(media.url, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-for="app in APP_ICON_ITEMS" :key="app.id" :value="app.id">
+                      {{ app.label }}
+                    </option>
+                  </select>
+                  <button
+                    type="button"
+                    class="min-h-[32px] rounded-xl bg-theme-accent px-2.5 text-[11px] font-medium text-theme-on-accent whitespace-nowrap"
+                    @click="applyExtractedMediaToAppIcon(media.url)"
+                  >
+                    设为图标
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
         <div class="h-10" aria-hidden="true" />
       </template>
 
@@ -1189,12 +1465,14 @@ function handleResetSplashSettings() {
                   :style="{
                     borderRadius:
                       selectedChatVisual.bubbleStyle === 'im_bubble'
-                        ? `${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px 6px`
+                        ? `${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px ${Math.min(6, selectedChatVisual.bubbleRadius)}px`
                         : `${selectedChatVisual.bubbleRadius}px`,
                     backgroundColor:
                       selectedChatVisual.charBubbleBg ||
                       (selectedChatVisual.bubbleStyle === 'flat_stream' ? 'transparent' : 'var(--theme-surface)'),
+                    borderColor: selectedChatVisual.borderColor || undefined,
                     color: selectedChatVisual.charBubbleText || 'var(--theme-ink)',
+                    fontFamily: selectedChatVisual.fontFamily || undefined,
                   }"
                 >
                   <span
@@ -1217,10 +1495,12 @@ function handleResetSplashSettings() {
                   :style="{
                     borderRadius:
                       selectedChatVisual.bubbleStyle === 'im_bubble'
-                        ? `${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px 6px ${selectedChatVisual.bubbleRadius}px`
+                        ? `${selectedChatVisual.bubbleRadius}px ${selectedChatVisual.bubbleRadius}px ${Math.min(6, selectedChatVisual.bubbleRadius)}px ${selectedChatVisual.bubbleRadius}px`
                         : `${selectedChatVisual.bubbleRadius}px`,
                     backgroundColor: selectedChatVisual.userBubbleBg || 'var(--theme-accent)',
+                    borderColor: selectedChatVisual.borderColor || undefined,
                     color: selectedChatVisual.userBubbleText || 'var(--theme-on-accent)',
+                    fontFamily: selectedChatVisual.fontFamily || undefined,
                   }"
                 >
                   好啊，我刚好带了两把伞。
@@ -1308,7 +1588,7 @@ function handleResetSplashSettings() {
               </div>
               <input
                 type="range"
-                min="8"
+                min="0"
                 max="24"
                 :value="selectedChatVisual.bubbleRadius"
                 class="mt-3 w-full accent-theme-accent"
@@ -1324,7 +1604,7 @@ function handleResetSplashSettings() {
               <button
                 type="button"
                 class="flex items-center gap-1 text-[11px] text-theme-ink-muted hover:text-theme-ink"
-                @click="patchSelectedChatVisual({ userBubbleBg: '', userBubbleText: '', charBubbleBg: '', charBubbleText: '', quoteTextColor: '', italicsTextColor: '' })"
+                @click="patchSelectedChatVisual({ userBubbleBg: '', userBubbleText: '', charBubbleBg: '', charBubbleText: '', quoteTextColor: '', italicsTextColor: '', underlineTextColor: '', borderColor: '', fontFamily: '' })"
               >
                 <RotateCcw :size="11" />
                 <span>还原配色</span>
@@ -1488,7 +1768,7 @@ function handleResetSplashSettings() {
                 class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 font-mono text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
               />
               <p class="text-[11px] leading-relaxed text-theme-ink-muted">
-                可用选择器：.chat-header · .chat-message-list · .chat-bubble-user · .chat-bubble-char · .chat-quote-text · .chat-italics-text · .chat-input-bar（自动兼容酒馆 #bg1 / #chat / .mes / --SmartTheme*）
+                可用选择器：.chat-header · .chat-message-list · .chat-bubble-user · .chat-bubble-char · .story-header · .story-card-ai · .chat-input-bar（导入酒馆主题会自动提炼安全视觉样式，也可在此自行追加微调 CSS）
               </p>
             </div>
           </div>
@@ -1500,6 +1780,85 @@ function handleResetSplashSettings() {
           >
             保存皮肤方案
           </button>
+        </div>
+
+        <!-- Extracted Theme Media Gallery (Chat Tab) -->
+        <div
+          v-if="selectedChatExtractedMedia.length > 0"
+          class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-xs font-semibold text-theme-accent-deep">主题图片素材提取区</h2>
+            <span class="text-[11px] text-theme-ink-muted tabular-nums">
+              {{ selectedChatExtractedMedia.length }} 项
+            </span>
+          </div>
+          <div class="space-y-2.5">
+            <div
+              v-for="media in selectedChatExtractedMedia"
+              :key="`cmedia_${media.url}`"
+              class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface-soft/75 p-2.5"
+            >
+              <div class="flex items-center gap-2.5">
+                <div class="flex h-13 w-13 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-theme-border bg-theme-bg">
+                  <img
+                    v-if="!failedMediaUrlMap[media.url]"
+                    :src="media.url"
+                    :alt="media.sourceLabel"
+                    referrerPolicy="no-referrer"
+                    class="h-full w-full object-cover"
+                    @error="markMediaBroken(media.url)"
+                  />
+                  <span v-else class="px-1 text-center text-[10px] font-medium text-[#8C453E]">失效</span>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <p class="text-xs font-medium text-theme-ink truncate">{{ media.sourceLabel }}</p>
+                  <p class="mt-0.5 truncate font-mono text-[10px] text-theme-ink-muted">
+                    {{ formatMediaUrlCaption(media.url) }}
+                  </p>
+                  <p v-if="failedMediaUrlMap[media.url]" class="mt-0.5 text-[10px] font-medium text-[#8C453E]">
+                    外链已失效或被图床拦截（无法设为壁纸/图标）
+                  </p>
+                </div>
+              </div>
+
+              <div v-if="!failedMediaUrlMap[media.url]" class="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  class="min-h-[32px] rounded-xl border border-theme-border bg-theme-tint px-2.5 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover whitespace-nowrap"
+                  @click="applyExtractedMediaToDesktopWallpaper(media.url)"
+                >
+                  设为桌面壁纸
+                </button>
+                <button
+                  type="button"
+                  class="min-h-[32px] rounded-xl border border-theme-border bg-theme-surface px-2.5 text-[11px] font-medium text-theme-ink hover:bg-theme-tint whitespace-nowrap"
+                  @click="applyExtractedMediaToChatWallpaper(media.url)"
+                >
+                  设为聊天壁纸
+                </button>
+                <div class="ml-auto flex items-center gap-1">
+                  <select
+                    :value="getMediaTargetApp(media.url)"
+                    aria-label="选择要替换图标的应用"
+                    class="min-h-[32px] rounded-xl border border-theme-border bg-theme-surface px-2 text-[11px] text-theme-ink focus:outline-none"
+                    @change="setMediaTargetApp(media.url, ($event.target as HTMLSelectElement).value)"
+                  >
+                    <option v-for="app in APP_ICON_ITEMS" :key="app.id" :value="app.id">
+                      {{ app.label }}
+                    </option>
+                  </select>
+                  <button
+                    type="button"
+                    class="min-h-[32px] rounded-xl bg-theme-accent px-2.5 text-[11px] font-medium text-theme-on-accent whitespace-nowrap"
+                    @click="applyExtractedMediaToAppIcon(media.url)"
+                  >
+                    设为图标
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
 
         <!-- Per-Character & Group Chatroom Theme Binding -->
@@ -1909,6 +2268,69 @@ function handleResetSplashSettings() {
           @change="handleIconFileUpload"
         />
 
+        <!-- Extracted Theme Media Picker (Icons Tab) -->
+        <div
+          v-if="allExtractedThemeMedia.length > 0"
+          class="space-y-3 rounded-3xl border border-theme-border bg-theme-surface p-4"
+        >
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="text-xs font-semibold text-theme-accent-deep">主题图片素材（可直接换图标）</h2>
+            <span class="text-[11px] text-theme-ink-muted tabular-nums">
+              {{ allExtractedThemeMedia.length }} 项
+            </span>
+          </div>
+          <div class="space-y-2.5">
+            <div
+              v-for="media in allExtractedThemeMedia"
+              :key="`imedia_${media.url}`"
+              class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface-soft/75 p-2.5"
+            >
+              <div class="flex items-center gap-2.5">
+                <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-theme-border bg-theme-bg">
+                  <img
+                    v-if="!failedMediaUrlMap[media.url]"
+                    :src="media.url"
+                    :alt="media.sourceLabel"
+                    referrerPolicy="no-referrer"
+                    class="h-full w-full object-cover"
+                    @error="markMediaBroken(media.url)"
+                  />
+                  <span v-else class="px-1 text-center text-[10px] font-medium text-[#8C453E]">失效</span>
+                </div>
+                <div class="min-w-0 flex-1">
+                  <p class="text-xs font-medium text-theme-ink truncate">{{ media.sourceLabel }}</p>
+                  <p class="mt-0.5 truncate font-mono text-[10px] text-theme-ink-muted">
+                    {{ formatMediaUrlCaption(media.url) }}
+                  </p>
+                  <p v-if="failedMediaUrlMap[media.url]" class="mt-0.5 text-[10px] font-medium text-[#8C453E]">
+                    外链已失效或被图床拦截（无法使用）
+                  </p>
+                </div>
+              </div>
+
+              <div v-if="!failedMediaUrlMap[media.url]" class="flex flex-wrap items-center justify-end gap-1.5">
+                <select
+                  :value="getMediaTargetApp(media.url)"
+                  aria-label="选择要替换图标的应用"
+                  class="min-h-[34px] flex-1 rounded-xl border border-theme-border bg-theme-surface px-2.5 text-xs text-theme-ink focus:outline-none"
+                  @change="setMediaTargetApp(media.url, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option v-for="app in APP_ICON_ITEMS" :key="app.id" :value="app.id">
+                    替换「{{ app.label }}」图标
+                  </option>
+                </select>
+                <button
+                  type="button"
+                  class="min-h-[34px] shrink-0 rounded-xl bg-theme-accent px-3 text-xs font-medium text-theme-on-accent whitespace-nowrap"
+                  @click="applyExtractedMediaToAppIcon(media.url)"
+                >
+                  设为图标
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
         <div class="space-y-2.5 pb-12">
           <div
             v-for="app in APP_ICON_ITEMS"
@@ -1917,7 +2339,13 @@ function handleResetSplashSettings() {
           >
             <div class="flex items-center justify-between gap-2">
               <div class="flex min-w-0 items-center gap-2.5">
-                <div class="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-theme-border bg-theme-tint text-theme-accent-deep">
+                <div
+                  class="flex h-11 w-11 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-theme-border bg-theme-tint text-theme-accent-deep"
+                  :style="{
+                    borderRadius: `${Math.max(0, Math.min(20, selectedGlobalVisual.iconRadius))}px`,
+                    borderColor: selectedGlobalVisual.iconBorderColor || undefined,
+                  }"
+                >
                   <img
                     v-if="customAppIcons[app.id] && !iconPreviewErrorMap[app.id]"
                     :src="customAppIcons[app.id]"

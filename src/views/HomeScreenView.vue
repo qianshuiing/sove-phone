@@ -36,6 +36,7 @@ import {
 } from '../composables/useAppStore';
 import type { CustomWidgetTemplate, DesktopItemRef, ToolboxApp } from '../types/models';
 import type { HomeAppId } from '../types/navigation';
+import { parseCssColor, resolveGlobalVisual } from '../utils/themeCssEngine';
 
 const emit = defineEmits<{
   (e: 'open-app', appId: HomeAppId): void;
@@ -272,6 +273,49 @@ function getAppIconClasses(appId?: HomeAppId): string {
     default:
       return 'border-theme-border bg-theme-surface text-theme-accent-deep shadow-[0_6px_16px_rgba(46,58,70,0.08)]';
   }
+}
+
+const activeGlobalVisual = computed(() => resolveGlobalVisual(store.activeGlobalTheme.value));
+
+function isColorDarkForContrast(colorStr: string): boolean | null {
+  const c = parseCssColor(colorStr);
+  if (!c) return null;
+  const conv = (v: number) => {
+    const s = v / 255;
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+  };
+  const lum = 0.2126 * conv(c.r) + 0.7152 * conv(c.g) + 0.0722 * conv(c.b);
+  return lum < 0.42;
+}
+
+function getDesktopIconFrameStyle(hasCustomPhoto: boolean): Record<string, string> {
+  const visual = activeGlobalVisual.value;
+  const style: Record<string, string> = {};
+
+  if (visual.iconRadius !== 18) {
+    style.borderRadius = `${visual.iconRadius}px`;
+  }
+  if (visual.iconBorderColor) {
+    style.borderColor = visual.iconBorderColor;
+  }
+  if (visual.iconShadowCss) {
+    style.boxShadow = visual.iconShadowCss;
+  }
+
+  if (!hasCustomPhoto && visual.iconBgColor) {
+    style.background = visual.iconBgColor;
+    const parsedBg = parseCssColor(visual.iconBgColor);
+    const dark = isColorDarkForContrast(visual.iconBgColor);
+    if (dark !== null) {
+      style.color = dark ? '#F4F6F9' : store.activeThemePalette.value.accentDeep;
+    }
+    if ((parsedBg && parsedBg.a < 0.96) || visual.iconStyle === 'glass') {
+      style.backdropFilter = 'blur(10px)';
+      style.WebkitBackdropFilter = 'blur(10px)';
+    }
+  }
+
+  return style;
 }
 
 function clearLongPressTimer() {
@@ -835,6 +879,7 @@ onBeforeUnmount(() => {
               <span
                 class="desktop-app-icon flex h-13 w-13 items-center justify-center overflow-hidden rounded-[18px] border transition-all duration-150 group-hover:-translate-y-0.5 group-hover:shadow-md sm:h-14 sm:w-14"
                 :class="getAppIconClasses(item.appId)"
+                :style="getDesktopIconFrameStyle(Boolean(item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]))"
               >
                 <img
                   v-if="item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]"
@@ -881,6 +926,7 @@ onBeforeUnmount(() => {
               >
                 <span
                   class="desktop-app-icon flex h-13 w-13 items-center justify-center overflow-hidden rounded-[18px] border border-theme-border bg-theme-tint text-theme-accent-deep shadow-[0_6px_16px_rgba(46,58,70,0.08)] transition-all duration-150 group-hover:-translate-y-0.5 group-hover:shadow-md sm:h-14 sm:w-14"
+                  :style="getDesktopIconFrameStyle(false)"
                 >
                   <ToolboxIconGlyph
                     :icon-name="getToolboxApp(item)?.iconName ?? 'wrench'"

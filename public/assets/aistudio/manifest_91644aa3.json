@@ -1,0 +1,35 @@
+{
+  "id": "jiyun",
+  "name": "寄云",
+  "version": "1.0.0",
+  "sdkVersion": "1.0",
+  "author": "倚枫歌",
+  "description": "把故事写进云端 —— 你的角色卡创作与聊天应用",
+  "icon": "icon.png",
+  "entry": "寄云v2.2(1).html",
+  "permissions": [
+    "app.data.read",
+    "app.data.write",
+    "characters.read",
+    "user.profile.read",
+    "ai.generate",
+    "ai.chat",
+    "chat.sendCard",
+    "chat.write",
+    "chat.read",
+    "chat.requestReply",
+    "network.fetch",
+    "online.play",
+    "ui.toast",
+    "ui.notification"
+  ],
+  "primaryTags": [],
+  "network": {
+    "allowedDomains": [
+      "*.supabase.co",
+      "*.supabase.in",
+      "https://fonts.googleapis.com",
+      "https://fonts.gstatic.com"
+    ]
+  }
+}

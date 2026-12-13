@@ -1524,14 +1524,18 @@ function getBubbleStyleClass(role: 'user' | 'character'): string {
 function getBubbleInlineStyle(role: 'user' | 'character'): Record<string, string> {
   const visual = activeRoomVisual.value;
   const radius =
-    visual.bubbleStyle === 'card_note'
-      ? Math.max(8, visual.bubbleRadius - 4)
+    visual.bubbleStyle === 'card_note' && visual.bubbleRadius > 4
+      ? Math.max(0, visual.bubbleRadius - 2)
       : visual.bubbleRadius;
   const scopedCss = activeRoomScopedCss.value;
   const hasCustomBubbleBg =
     role === 'user'
-      ? /\.chat-bubble-user[^}]*background(?:-color|-image)?\s*:/i.test(scopedCss)
-      : /\.chat-bubble-char[^}]*background(?:-color|-image)?\s*:/i.test(scopedCss);
+      ? /(?:\.chat-bubble-user|\.chat-bubble\b)[^}]*background(?:-color|-image)?\s*:/i.test(scopedCss)
+      : /(?:\.chat-bubble-char|\.chat-bubble\b)[^}]*background(?:-color|-image)?\s*:/i.test(scopedCss);
+  const hasCustomBubbleBorder =
+    role === 'user'
+      ? /(?:\.chat-bubble-user|\.chat-bubble\b)[^}]*border(?:-color)?\s*:/i.test(scopedCss)
+      : /(?:\.chat-bubble-char|\.chat-bubble\b)[^}]*border(?:-color)?\s*:/i.test(scopedCss);
   const style: Record<string, string> = {
     borderRadius: `${radius}px`,
   };
@@ -1539,6 +1543,16 @@ function getBubbleInlineStyle(role: 'user' | 'character'): Record<string, string
   const fg = role === 'user' ? visual.userBubbleText : visual.charBubbleText;
   if (bg && !hasCustomBubbleBg) {
     style.backgroundColor = bg;
+  }
+  if (!hasCustomBubbleBorder && visual.borderColor && visual.bubbleStyle !== 'flat_stream') {
+    style.borderColor = visual.borderColor;
+    if (role === 'user' && visual.bubbleStyle === 'card_note') {
+      style.borderWidth = '1px';
+      style.borderStyle = 'solid';
+    }
+  }
+  if (visual.fontFamily) {
+    style.fontFamily = visual.fontFamily;
   }
   if (bg && /rgba?\(|hsla?\(/i.test(bg)) {
     style.backdropFilter = 'blur(10px)';

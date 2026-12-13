@@ -408,6 +408,14 @@ export interface ChatThemeVisualConfig {
   charBubbleText?: string;
   quoteTextColor?: string;
   italicsTextColor?: string;
+  underlineTextColor?: string;
+  borderColor?: string;
+  fontFamily?: string;
+}
+
+export interface ExtractedThemeMediaItem {
+  url: string;
+  sourceLabel: string;
 }
 
 export interface ChatThemePreset {
@@ -416,6 +424,7 @@ export interface ChatThemePreset {
   description: string;
   css: string;
   visual?: ChatThemeVisualConfig;
+  extractedMedia?: ExtractedThemeMediaItem[];
   updatedAt: number;
 }
 
@@ -426,6 +435,11 @@ export interface GlobalThemeVisualConfig {
   wallpaperOpacity?: number;
   wallpaperMaskOpacity?: number;
   iconStyle?: DesktopIconVisualStyle;
+  backgroundGradient?: string;
+  iconRadius?: number;
+  iconBorderColor?: string;
+  iconBgColor?: string;
+  iconShadowCss?: string;
 }
 
 export interface ThemePaletteTokens {
@@ -453,6 +467,7 @@ export interface GlobalThemePreset {
   css: string;
   palette?: ThemePaletteTokens;
   visual?: GlobalThemeVisualConfig;
+  extractedMedia?: ExtractedThemeMediaItem[];
   updatedAt: number;
 }
 
@@ -967,10 +982,53 @@ export interface SimulatorStatusItem {
   value: string;
 }
 
+export interface SimulatorDisplaySettings {
+  brightness: number;
+  blur: number;
+  shadeColor: 'black' | 'white' | 'none';
+  shadeOpacity: number;
+}
+
+export interface SimulatorMemoryUpdates {
+  short: string[];
+  nodes: string[];
+  archive?: string;
+}
+
+export interface SimulatorMemoryState {
+  rules: string;
+  keyNodes: string[];
+  shortTerm: string[];
+  longTerm: Array<{ vol: number; summary: string }>;
+}
+
+export interface SimulatorTurnItem {
+  id: string;
+  role: 'opening' | 'character' | 'user';
+  content: string;
+  createdAt: number;
+  memUpdates?: SimulatorMemoryUpdates;
+  slots?: Record<string, string>;
+}
+
+export interface SimulatorSaveBranch {
+  id: string;
+  name: string;
+  turns: SimulatorTurnItem[];
+  extraWorldBookIds?: string[];
+  userExtraPrompt?: string;
+  memory?: SimulatorMemoryState;
+  sidebarHtml?: string;
+  statusBarsSnapshot?: SimulatorStatusItem[];
+  updatedAt: number;
+}
+
 export interface SimulatorWorldData {
   id: string;
   name: string;
   summary: string;
+  authorNote?: string;
+  styleOutputNote?: string;
   cover: string;
   tags: string[];
   characters: SimulatorWorldNpc[];
@@ -980,8 +1038,11 @@ export interface SimulatorWorldData {
   statusBars: SimulatorStatusItem[];
   systemInstruction: string;
   worldBook: WorldBook;
+  extraWorldBookIds?: string[];
   regexScripts?: StRegexScript[];
   winLossRules: string;
+  antiLeak?: boolean;
+  displaySettings?: SimulatorDisplaySettings;
   selectedApiId: string;
   selectedPresetId: string;
   selectedMaskId: string;

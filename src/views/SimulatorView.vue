@@ -1,27 +1,31 @@
 <script setup lang="ts">
-import { nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import {
   ChevronLeft,
-  Download,
   FileUp,
   Gamepad2,
-  Play,
   Plus,
+  Search,
   Sparkles,
   X,
 } from 'lucide-vue-next';
+import SimulatorDetailView from '../components/SimulatorDetailView.vue';
 import SimulatorPlayView, {
   type SimulatorSaveBranch,
 } from '../components/SimulatorPlayView.vue';
 import SimulatorWorldEditor, {
   type SimulatorWorldData,
 } from '../components/SimulatorWorldEditor.vue';
+import { useAppStore } from '../composables/useAppStore';
+import type {
+  SimulatorDisplaySettings,
+  StRegexScript,
+} from '../types/models';
 import {
   exportSimulatorWorldJson,
   exportSimulatorWorldPng,
   importSimulatorCardFile,
 } from '../utils/characterCardIO';
-import type { StRegexScript } from '../types/models';
 import {
   enqueuePersistRaw,
   idbReadAllEntries,
@@ -33,6 +37,8 @@ type AddModalStep = 'menu' | 'import';
 
 const SIMULATOR_WORLDS_KEY = 'mini_phone_simulator_worlds_v1';
 const SIMULATOR_BRANCHES_KEY = 'mini_phone_simulator_branches_v1';
+
+const { worldBooks } = useAppStore();
 
 function readSimulatorStorage<T>(key: string, fallback: T): T {
   try {
@@ -114,6 +120,7 @@ onMounted(async () => {
   pruneOversizedLocalStorageMirrors([SIMULATOR_WORLDS_KEY, SIMULATOR_BRANCHES_KEY]);
 });
 
+const searchQuery = ref('');
 const showAddModal = ref(false);
 const modalStep = ref<AddModalStep>('menu');
 const importFileInput = ref<HTMLInputElement | null>(null);
@@ -121,12 +128,31 @@ const selectedImportFileName = ref('');
 const pendingImportedWorld = ref<SimulatorWorldData | null>(null);
 const isImportingFile = ref(false);
 const importError = ref('');
-const selectedWorldForMenu = ref<SimulatorWorldData | null>(null);
+
+const detailWorld = ref<SimulatorWorldData | null>(null);
 const worldExportNotice = ref('');
 const worldExportError = ref('');
 const isExportingPng = ref(false);
 const playingWorld = ref<SimulatorWorldData | null>(null);
 const editingWorld = ref<SimulatorWorldData | null>(null);
+
+const filteredCards = computed(() => {
+  const q = searchQuery.value.trim().toLowerCase();
+  if (!q) return ownedCards.value;
+  return ownedCards.value.filter((card) => {
+    const nameMatch = (card.name || '').toLowerCase().includes(q);
+    const summaryMatch = (card.summary || '').toLowerCase().includes(q);
+    const tagMatch = (card.tags || []).some((t) => t.toLowerCase().includes(q));
+    return nameMatch || summaryMatch || tagMatch;
+  });
+});
+
+function getExtraBookNames(world: SimulatorWorldData): string[] {
+  const ids = world.extraWorldBookIds ?? [];
+  if (ids.length === 0) return [];
+  const map = new Map(worldBooks.value.map((b) => [b.id, b.name || '未命名世界书']));
+  return ids.map((id) => map.get(id)).filter((name): name is string => Boolean(name));
+}
 
 function createEmptyWorld(): SimulatorWorldData {
   const now = Date.now();
@@ -134,6 +160,8 @@ function createEmptyWorld(): SimulatorWorldData {
     id: `world_${now}_${Math.random().toString(36).slice(2, 7)}`,
     name: '',
     summary: '',
+    authorNote: '',
+    styleOutputNote: '',
     cover: '',
     tags: [],
     characters: [],
@@ -151,8 +179,10 @@ function createEmptyWorld(): SimulatorWorldData {
       entries: [],
       updatedAt: now,
     },
+    extraWorldBookIds: [],
     regexScripts: [],
     winLossRules: '',
+    antiLeak: true,
     selectedApiId: '',
     selectedPresetId: '',
     selectedMaskId: '',
@@ -171,6 +201,9 @@ function handleUpdateWorldSelection(
     selectedMaskId?: string;
     activeGreetingIndex?: number;
     regexScripts?: StRegexScript[];
+    extraWorldBookIds?: string[];
+    antiLeak?: boolean;
+    displaySettings?: SimulatorDisplaySettings;
   }
 ) {
   const idx = ownedCards.value.findIndex((item) => item.id === worldId);
@@ -181,6 +214,9 @@ function handleUpdateWorldSelection(
     };
     if (playingWorld.value && playingWorld.value.id === worldId) {
       playingWorld.value = ownedCards.value[idx];
+    }
+    if (detailWorld.value && detailWorld.value.id === worldId) {
+      detailWorld.value = ownedCards.value[idx];
     }
   }
 }
@@ -205,39 +241,51 @@ function startCreateWorld() {
   editingWorld.value = createEmptyWorld();
 }
 
-function openWorldActionModal(world: SimulatorWorldData) {
+function openWorldDetail(world: SimulatorWorldData) {
   worldExportNotice.value = '';
   worldExportError.value = '';
-  selectedWorldForMenu.value = world;
+  detailWorld.value = world;
 }
 
-function closeWorldActionModal() {
-  selectedWorldForMenu.value = null;
-  worldExportNotice.value = '';
-  worldExportError.value = '';
-}
-
-function handleStartGameFromModal() {
-  if (!selectedWorldForMenu.value) return;
-  const target = selectedWorldForMenu.value;
-  closeWorldActionModal();
+function handleStartPlayFromDetail() {
+  if (!detailWorld.value) return;
+  const target = detailWorld.value;
+  detailWorld.value = null;
   playingWorld.value = target;
 }
 
+function handleEditFromDetail() {
+  if (!detailWorld.value) return;
+  editingWorld.value = detailWorld.value;
+}
+
+function handleDeleteFromDetail() {
+  if (!detailWorld.value) return;
+  const targetId = detailWorld.value.id;
+  ownedCards.value = ownedCards.value.filter((item) => item.id !== targetId);
+  if (branchesByWorld.value[targetId]) {
+    delete branchesByWorld.value[targetId];
+  }
+  detailWorld.value = null;
+  if (playingWorld.value?.id === targetId) {
+    playingWorld.value = null;
+  }
+}
+
 function handleExportWorldJson() {
-  if (!selectedWorldForMenu.value) return;
+  if (!detailWorld.value) return;
   worldExportError.value = '';
-  exportSimulatorWorldJson(selectedWorldForMenu.value);
-  worldExportNotice.value = `已导出「${selectedWorldForMenu.value.name || '未命名世界'}.json」（仅含世界设定）`;
+  exportSimulatorWorldJson(detailWorld.value);
+  worldExportNotice.value = `已导出「${detailWorld.value.name || '未命名世界'}.json」（仅含世界设定）`;
 }
 
 async function handleExportWorldPng() {
-  if (!selectedWorldForMenu.value || isExportingPng.value) return;
+  if (!detailWorld.value || isExportingPng.value) return;
   worldExportError.value = '';
   isExportingPng.value = true;
   try {
-    await exportSimulatorWorldPng(selectedWorldForMenu.value);
-    worldExportNotice.value = `已导出「${selectedWorldForMenu.value.name || '未命名世界'}.png」（仅含世界设定）`;
+    await exportSimulatorWorldPng(detailWorld.value);
+    worldExportNotice.value = `已导出「${detailWorld.value.name || '未命名世界'}.png」（仅含世界设定）`;
   } catch (err) {
     worldExportError.value = err instanceof Error ? err.message : '导出 PNG 失败';
   } finally {
@@ -263,6 +311,9 @@ function handleSaveWorld(saved: SimulatorWorldData) {
   }
   if (playingWorld.value && playingWorld.value.id === normalized.id) {
     playingWorld.value = normalized;
+  }
+  if (detailWorld.value && detailWorld.value.id === normalized.id) {
+    detailWorld.value = normalized;
   }
   editingWorld.value = null;
 }
@@ -304,15 +355,33 @@ function confirmImportPendingWorld() {
     aria-label="模拟器"
     class="relative flex h-full flex-col bg-theme-bg px-4 pb-6 pt-2.5 text-theme-ink"
   >
-    <!-- Top Header -->
-    <header class="shrink-0">
-      <h1 class="text-base font-semibold tracking-tight text-theme-ink">
-        模拟器
-      </h1>
+    <!-- Top Header & Search -->
+    <header class="shrink-0 space-y-2.5">
+      <div class="flex items-baseline justify-between">
+        <h1 class="text-base font-semibold tracking-tight text-theme-ink">
+          模拟器
+        </h1>
+        <span v-if="ownedCards.length > 0" class="text-[11px] text-theme-ink-muted tabular-nums">
+          {{ filteredCards.length }} 张世界卡
+        </span>
+      </div>
+
+      <div v-if="ownedCards.length > 0" class="relative">
+        <Search
+          :size="14"
+          class="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-theme-ink-muted"
+        />
+        <input
+          v-model="searchQuery"
+          type="search"
+          placeholder="搜索世界名称、标签或简介..."
+          class="min-h-[38px] w-full rounded-xl border border-theme-border bg-theme-surface-soft pl-8 pr-3 text-xs text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
+        />
+      </div>
     </header>
 
-    <!-- Main Area: Container for Owned Cards -->
-    <div class="mt-2.5 flex-1 overflow-y-auto pb-16">
+    <!-- Main Area: 3:4 Vertical Card Showcase -->
+    <div class="mt-3 flex-1 overflow-y-auto pb-24">
       <div
         v-if="ownedCards.length === 0"
         class="flex h-full min-h-[260px] flex-col items-center justify-center rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-6 text-center"
@@ -323,30 +392,59 @@ function confirmImportPendingWorld() {
         <p class="mt-3 text-sm font-medium text-theme-accent-deep">
           暂无拥有的卡
         </p>
+        <p class="mt-1 text-xs text-theme-ink-muted">
+          点击右下角 + 导入酒馆角色卡或新建世界
+        </p>
+      </div>
+
+      <div
+        v-else-if="filteredCards.length === 0"
+        class="flex min-h-[200px] flex-col items-center justify-center rounded-2xl border border-dashed border-theme-border bg-theme-surface-soft px-6 text-center text-xs text-theme-ink-muted"
+      >
+        没有匹配「{{ searchQuery }}」的世界卡
       </div>
 
       <div v-else class="grid grid-cols-2 gap-3">
         <button
-          v-for="card in ownedCards"
+          v-for="card in filteredCards"
           :key="card.id"
           type="button"
-          class="flex flex-col overflow-hidden rounded-2xl border border-theme-border bg-theme-surface-soft text-left transition-colors hover:bg-theme-tint-hover active:scale-[0.99]"
-          @click="openWorldActionModal(card)"
+          class="group relative aspect-[3/4] w-full overflow-hidden rounded-2xl border border-theme-border bg-theme-surface-soft text-left shadow-sm transition-transform active:scale-[0.98]"
+          @click="openWorldDetail(card)"
         >
-          <div class="flex aspect-[4/3] w-full items-center justify-center bg-theme-surface-soft">
-            <img
-              v-if="card.cover"
-              :src="card.cover"
-              :alt="card.name"
-              class="h-full w-full object-cover"
-            />
-            <Gamepad2 v-else :size="22" class="text-theme-accent" />
+          <img
+            v-if="card.cover"
+            :src="card.cover"
+            :alt="card.name"
+            class="h-full w-full object-cover transition-transform duration-300 group-hover:scale-[1.03]"
+          />
+          <div
+            v-else
+            class="flex h-full w-full flex-col items-center justify-center bg-gradient-to-br from-theme-surface-soft via-theme-tint to-theme-bg text-theme-accent"
+          >
+            <Gamepad2 :size="30" :stroke-width="1.5" />
           </div>
-          <div class="px-2.5 py-2">
-            <h2 class="truncate text-xs font-semibold text-theme-ink">
+
+          <!-- Bottom Contrast Gradient Scrim -->
+          <div
+            class="pointer-events-none absolute inset-x-0 bottom-0 h-[62%] bg-gradient-to-t from-black/88 via-black/48 to-transparent"
+          />
+
+          <!-- Clean Unboxed Card Overlay Typography -->
+          <div class="absolute inset-x-0 bottom-0 p-3 text-white">
+            <h2 class="line-clamp-2 text-[13px] font-semibold leading-snug tracking-tight drop-shadow-xs">
               {{ card.name }}
             </h2>
-            <p v-if="card.summary" class="mt-0.5 truncate text-[10px] text-theme-ink-muted">
+            <p
+              v-if="card.tags.length > 0"
+              class="mt-1 truncate text-[10px] font-medium text-white/75"
+            >
+              {{ card.tags.slice(0, 3).join(' · ') }}
+            </p>
+            <p
+              v-else-if="card.summary"
+              class="mt-1 truncate text-[10px] text-white/75"
+            >
               {{ card.summary }}
             </p>
           </div>
@@ -359,7 +457,7 @@ function confirmImportPendingWorld() {
       type="button"
       aria-label="添加世界"
       title="添加世界"
-      class="absolute bottom-3.5 right-4 z-10 flex h-12 w-12 items-center justify-center rounded-full border border-theme-accent-deep bg-theme-accent-deep text-theme-on-accent shadow-[0_8px_20px_rgba(47,58,68,0.22)] transition-transform hover:bg-theme-accent-deep active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent"
+      class="absolute bottom-14 right-4 z-10 flex h-12 w-12 items-center justify-center rounded-full border border-theme-accent-deep bg-theme-accent-deep text-theme-on-accent shadow-[0_8px_20px_rgba(47,58,68,0.22)] transition-transform hover:bg-theme-accent-deep active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent"
       @click="openAddModal"
     >
       <Plus :size="24" :stroke-width="2.2" />
@@ -434,7 +532,7 @@ function confirmImportPendingWorld() {
           </button>
         </div>
 
-        <!-- Step 2: Import World (SillyTavern Card / Text) -->
+        <!-- Step 2: Import World -->
         <div v-else class="mt-3 space-y-3">
           <div>
             <input
@@ -499,87 +597,30 @@ function confirmImportPendingWorld() {
           </div>
 
           <p class="rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 py-2 text-[11px] leading-relaxed text-theme-ink-muted">
-            角色、世界书与卡内正则仅保存在当前模拟器卡片内独立使用，导入后可在编辑面随时修改。
+            角色、世界书与卡内正则仅保存在当前模拟器卡片内独立使用，游玩时可额外勾选多本公共世界书叠加生效。
           </p>
         </div>
       </div>
     </div>
 
-    <!-- Existing World Action Modal: 开始游戏 / 导出数据 (.json & .png) -->
-    <div
-      v-if="selectedWorldForMenu"
-      class="absolute inset-0 z-20 flex items-center justify-center bg-theme-ink/40 p-5"
-      @click.self="closeWorldActionModal"
-    >
-      <div
-        role="dialog"
-        :aria-label="selectedWorldForMenu.name || '世界选项'"
-        class="w-full max-w-xs rounded-2xl border border-theme-border bg-theme-bg p-4 shadow-xl"
-      >
-        <div class="flex items-center justify-between border-b border-theme-border pb-2.5">
-          <h2 class="truncate text-sm font-semibold text-theme-ink">
-            {{ selectedWorldForMenu.name || '未命名世界' }}
-          </h2>
-          <button
-            type="button"
-            aria-label="关闭"
-            class="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-theme-tint-hover"
-            @click="closeWorldActionModal"
-          >
-            <X :size="15" />
-          </button>
-        </div>
+    <!-- Pre-Play Hero Detail Page -->
+    <SimulatorDetailView
+      v-if="detailWorld"
+      :world="detailWorld"
+      :branches="branchesByWorld[detailWorld.id] ?? []"
+      :extra-book-names="getExtraBookNames(detailWorld)"
+      :export-notice="worldExportNotice"
+      :export-error="worldExportError"
+      :is-exporting-png="isExportingPng"
+      @back="detailWorld = null"
+      @start="handleStartPlayFromDetail"
+      @edit="handleEditFromDetail"
+      @export-json="handleExportWorldJson"
+      @export-png="handleExportWorldPng"
+      @delete="handleDeleteFromDetail"
+    />
 
-        <div class="mt-3 space-y-2.5">
-          <button
-            type="button"
-            class="flex min-h-[42px] w-full items-center justify-center gap-2 rounded-xl bg-theme-accent-deep px-3 text-sm font-semibold text-theme-on-accent transition-colors hover:bg-theme-accent-deep active:scale-[0.99]"
-            @click="handleStartGameFromModal"
-          >
-            <Play :size="15" />
-            <span>开始游戏</span>
-          </button>
-
-          <div class="rounded-xl border border-theme-border bg-theme-surface-soft p-3">
-            <div class="flex items-center justify-between">
-              <span class="flex items-center gap-1.5 text-xs font-semibold text-theme-ink">
-                <Download :size="14" class="text-theme-accent-deep" />
-                <span>导出数据</span>
-              </span>
-              <span class="text-[10px] text-theme-ink-muted">仅导出设定，不含聊天数据</span>
-            </div>
-
-            <div class="mt-2.5 grid grid-cols-2 gap-2">
-              <button
-                type="button"
-                class="flex min-h-[36px] items-center justify-center rounded-xl border border-theme-border bg-theme-tint text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover"
-                @click="handleExportWorldJson"
-              >
-                .json 格式
-              </button>
-
-              <button
-                type="button"
-                :disabled="isExportingPng"
-                class="flex min-h-[36px] items-center justify-center rounded-xl border border-theme-border bg-theme-tint text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover disabled:opacity-50"
-                @click="handleExportWorldPng"
-              >
-                {{ isExportingPng ? '导出中...' : '.png 格式' }}
-              </button>
-            </div>
-
-            <p v-if="worldExportNotice" class="mt-2 text-[11px] text-[#2E5138]">
-              {{ worldExportNotice }}
-            </p>
-            <p v-if="worldExportError" class="mt-2 text-[11px] text-[#A44A42]">
-              {{ worldExportError }}
-            </p>
-          </div>
-        </div>
-      </div>
-    </div>
-
-    <!-- Formal Simulator Interaction Screen -->
+    <!-- Formal Simulator Novel-Flow Play View -->
     <SimulatorPlayView
       v-if="playingWorld"
       :world="playingWorld"

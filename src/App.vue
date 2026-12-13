@@ -30,6 +30,7 @@ import {
   createDefaultMusicPlayerTool,
 } from './utils/toolboxEngine';
 import {
+  isSafeCssGradient,
   isSafeMediaUrl,
   mapSillyTavernSelectorsForGlobal,
   resolveGlobalVisual,
@@ -78,6 +79,14 @@ const scopedGlobalThemeCss = computed(() => {
 });
 
 const activeGlobalVisual = computed(() => resolveGlobalVisual(activeGlobalTheme.value));
+
+const safeDesktopGradientStyle = computed(() => {
+  const grad = activeGlobalVisual.value.backgroundGradient;
+  if (!grad || !isSafeCssGradient(grad)) return undefined;
+  return {
+    background: grad,
+  };
+});
 
 const safeWallpaperStyle = computed(() => {
   const url = activeGlobalTheme.value?.wallpaperUrl?.trim() ?? '';
@@ -136,7 +145,13 @@ function handleOpenMusicPlayer() {
       <!-- Scoped Global Internal Theme CSS -->
       <component :is="'style'" v-if="scopedGlobalThemeCss" v-text="scopedGlobalThemeCss" />
 
-      <!-- Optional internal wallpaper background inside phone screen -->
+      <!-- Optional internal gradient & wallpaper background inside phone screen -->
+      <div
+        v-if="safeDesktopGradientStyle"
+        aria-hidden="true"
+        class="phone-gradient-layer pointer-events-none absolute inset-0 z-0 transition-all duration-200"
+        :style="safeDesktopGradientStyle"
+      />
       <div
         v-if="safeWallpaperStyle"
         aria-hidden="true"
