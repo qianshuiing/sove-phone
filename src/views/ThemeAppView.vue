@@ -59,12 +59,14 @@ import {
   GLOBAL_THEME_STARTER_CSS,
   isSafeCssGradient,
   isSafeMediaUrl,
+  mapSillyTavernSelectorsForGlobal,
   parseChatThemeImportJson,
   parseCssColor,
   parseGlobalThemeImportJson,
   resolveChatVisual,
   resolveGlobalVisual,
   resolveThemePalette,
+  scopeCssStrictly,
   WIDGET_STARTER_CSS,
   WIDGET_STARTER_HTML,
 } from '../utils/themeCssEngine';
@@ -149,6 +151,34 @@ const selectedGlobalTheme = computed<GlobalThemePreset | null>(() => {
 const selectedGlobalVisual = computed(() => resolveGlobalVisual(selectedGlobalTheme.value));
 const selectedGlobalPalette = computed(() => resolveThemePalette(selectedGlobalTheme.value));
 
+const scopedPreviewGlobalCss = computed(() => {
+  const raw = selectedGlobalTheme.value?.css?.trim() ?? '';
+  if (!raw) return '';
+  return scopeCssStrictly(mapSillyTavernSelectorsForGlobal(raw), '#global-theme-preview-stage', {
+    allowSafeUrls: true,
+  });
+});
+
+const previewThemeCssVars = computed<Record<string, string>>(() => {
+  const p = selectedGlobalPalette.value;
+  return {
+    '--theme-outer': p.outer,
+    '--theme-bg': p.bg,
+    '--theme-surface': p.surface,
+    '--theme-surface-soft': p.surfaceSoft,
+    '--theme-surface-muted': p.surfaceMuted,
+    '--theme-tint': p.tint,
+    '--theme-tint-hover': p.tintHover,
+    '--theme-border': p.border,
+    '--theme-accent': p.accent,
+    '--theme-accent-deep': p.accentDeep,
+    '--theme-accent-border': p.accentBorder,
+    '--theme-ink': p.ink,
+    '--theme-ink-muted': p.inkMuted,
+    '--theme-on-accent': p.onAccent,
+  };
+});
+
 // Chat theme editor
 const editingChatThemeId = ref<string>(chatThemes.value[0]?.id || '');
 const chatWallpaperFileInput = ref<HTMLInputElement | null>(null);
@@ -223,54 +253,45 @@ function formatMediaUrlCaption(url: string): string {
   }
 }
 
+function getPreviewIconClasses(): string {
+  const iconStyle = selectedGlobalVisual.value.iconStyle;
+  if (iconStyle === 'glass') {
+    return 'border-theme-bg/75 bg-theme-surface/68 text-theme-ink backdrop-blur-md shadow-[0_6px_14px_rgba(46,58,70,0.10)]';
+  }
+  if (iconStyle === 'outline') {
+    return 'border-theme-accent/70 bg-theme-bg/85 text-theme-accent-deep shadow-xs';
+  }
+  return 'border-theme-accent-border bg-theme-accent text-theme-on-accent';
+}
+
 function getPreviewIconFrameStyle(): Record<string, string> {
   const visual = selectedGlobalVisual.value;
   const palette = selectedGlobalPalette.value;
-  const radiusStr = `${Math.max(0, Math.min(20, visual.iconRadius))}px`;
+  const style: Record<string, string> = {};
+
+  if (visual.iconRadius !== 18) {
+    style.borderRadius = `${Math.max(0, Math.min(20, visual.iconRadius))}px`;
+  }
+  if (visual.iconBorderColor) {
+    style.borderColor = visual.iconBorderColor;
+  }
+  if (visual.iconShadowCss) {
+    style.boxShadow = visual.iconShadowCss;
+  }
 
   if (visual.iconBgColor) {
     const c = parseCssColor(visual.iconBgColor);
     const isDarkBg = c
       ? 0.2126 * (c.r / 255) + 0.7152 * (c.g / 255) + 0.0722 * (c.b / 255) < 0.48
       : false;
-    return {
-      borderRadius: radiusStr,
-      backgroundColor: visual.iconBgColor,
-      borderColor: visual.iconBorderColor || palette.accentBorder,
-      color: isDarkBg ? '#F4F6F9' : palette.accentDeep,
-      boxShadow: visual.iconShadowCss || undefined,
-      backdropFilter: c && c.a < 0.96 ? 'blur(8px)' : undefined,
-    };
+    style.background = visual.iconBgColor;
+    style.color = isDarkBg ? '#F4F6F9' : palette.accentDeep;
+    if (c && c.a < 0.96) {
+      style.backdropFilter = 'blur(8px)';
+    }
   }
 
-  if (visual.iconStyle === 'glass') {
-    return {
-      borderRadius: radiusStr,
-      backgroundColor: 'rgba(255,255,255,0.68)',
-      borderColor: visual.iconBorderColor || 'rgba(255,255,255,0.82)',
-      color: palette.ink,
-      boxShadow: visual.iconShadowCss || undefined,
-      backdropFilter: 'blur(8px)',
-    };
-  }
-
-  if (visual.iconStyle === 'outline') {
-    return {
-      borderRadius: radiusStr,
-      backgroundColor: palette.bg,
-      borderColor: visual.iconBorderColor || palette.accent,
-      color: palette.accentDeep,
-      boxShadow: visual.iconShadowCss || undefined,
-    };
-  }
-
-  return {
-    borderRadius: radiusStr,
-    backgroundColor: palette.accent,
-    borderColor: visual.iconBorderColor || palette.accentBorder,
-    color: palette.onAccent,
-    boxShadow: visual.iconShadowCss || undefined,
-  };
+  return style;
 }
 
 function hasCustomGlobalIconFrame(): boolean {
@@ -472,7 +493,8 @@ function handleWallpaperUpload(event: Event) {
 function handleSaveGlobalTheme() {
   if (!selectedGlobalTheme.value) return;
   saveGlobalTheme({ ...selectedGlobalTheme.value });
-  notice.value = { ok: true, text: `已保存「${selectedGlobalTheme.value.name}」` };
+  setActiveGlobalTheme(selectedGlobalTheme.value.id);
+  notice.value = { ok: true, text: `已保存并启用「${selectedGlobalTheme.value.name}」` };
 }
 
 function downloadJsonFile(filename: string, content: string) {
@@ -945,19 +967,21 @@ function handleResetSplashSettings() {
         <!-- Live Mini Desktop Preview -->
         <div
           v-if="selectedGlobalTheme"
-          class="relative overflow-hidden rounded-3xl border border-theme-border p-3.5"
-          :style="{ backgroundColor: selectedGlobalPalette.bg }"
+          id="global-theme-preview-stage"
+          class="relative overflow-hidden rounded-3xl border border-theme-border bg-theme-bg p-3.5 text-theme-ink"
+          :style="previewThemeCssVars"
         >
+          <component :is="'style'" v-if="scopedPreviewGlobalCss" v-text="scopedPreviewGlobalCss" />
           <div
             v-if="selectedGlobalVisual.backgroundGradient && isSafeCssGradient(selectedGlobalVisual.backgroundGradient)"
             aria-hidden="true"
-            class="pointer-events-none absolute inset-0 transition-all duration-200"
+            class="phone-gradient-layer pointer-events-none absolute inset-0 transition-all duration-200"
             :style="{ background: selectedGlobalVisual.backgroundGradient }"
           />
           <div
             v-if="isSafeMediaUrl(selectedGlobalTheme.wallpaperUrl)"
             aria-hidden="true"
-            class="pointer-events-none absolute inset-0 bg-cover bg-center transition-all duration-200"
+            class="phone-wallpaper-layer pointer-events-none absolute inset-0 bg-cover bg-center transition-all duration-200"
             :style="{
               backgroundImage: `url(&quot;${selectedGlobalTheme.wallpaperUrl.replace(/&quot;/g, '%22')}&quot;)`,
               opacity: selectedGlobalVisual.wallpaperOpacity / 100,
@@ -968,29 +992,27 @@ function handleResetSplashSettings() {
           <div
             v-if="isSafeMediaUrl(selectedGlobalTheme.wallpaperUrl) && selectedGlobalVisual.wallpaperMaskOpacity > 0"
             aria-hidden="true"
-            class="pointer-events-none absolute inset-0"
-            :style="{
-              backgroundColor: selectedGlobalPalette.bg,
-              opacity: selectedGlobalVisual.wallpaperMaskOpacity / 100,
-            }"
+            class="pointer-events-none absolute inset-0 bg-theme-bg"
+            :style="{ opacity: selectedGlobalVisual.wallpaperMaskOpacity / 100 }"
           />
 
-          <div class="relative z-10 space-y-3">
-            <div class="flex items-center justify-between text-[11px] font-medium" :style="{ color: selectedGlobalPalette.ink }">
+          <div class="relative z-10 space-y-2.5">
+            <div class="phone-status-bar flex items-center justify-between text-[11px] font-medium text-theme-ink">
               <span>桌面实时预览</span>
               <span class="tabular-nums opacity-75">
                 {{ selectedGlobalTheme.name }}
               </span>
             </div>
 
-            <div class="grid grid-cols-4 gap-2 py-1">
+            <div class="desktop-stage grid grid-cols-4 gap-2 py-1">
               <div
                 v-for="label in ['聊天', '世界书', '记忆库', '美化']"
                 :key="label"
-                class="flex flex-col items-center gap-1"
+                class="desktop-app-tile flex flex-col items-center gap-1"
               >
                 <span
-                  class="flex h-10 w-10 items-center justify-center border transition-all"
+                  class="desktop-app-icon flex h-10 w-10 items-center justify-center rounded-[18px] border transition-all"
+                  :class="getPreviewIconClasses()"
                   :style="getPreviewIconFrameStyle()"
                 >
                   <Palette v-if="label === '美化'" :size="16" />
@@ -998,10 +1020,20 @@ function handleResetSplashSettings() {
                   <BookOpen v-else-if="label === '世界书'" :size="16" />
                   <Brain v-else :size="16" />
                 </span>
-                <span class="text-[10px] font-medium" :style="{ color: selectedGlobalPalette.ink }">
+                <span class="desktop-app-label text-[10px] font-medium text-theme-ink">
                   {{ label }}
                 </span>
               </div>
+            </div>
+
+            <div class="phone-bottom-nav flex items-center justify-between gap-2 rounded-2xl border border-theme-border bg-theme-surface/90 px-3 py-1.5">
+              <span class="text-[10px] text-theme-ink-muted">卡片与按钮样式预览</span>
+              <button
+                type="button"
+                class="rounded-xl bg-theme-accent px-2.5 py-1 text-[10px] font-medium text-theme-on-accent"
+              >
+                示例按钮
+              </button>
             </div>
           </div>
         </div>
@@ -1290,11 +1322,22 @@ function handleResetSplashSettings() {
               <textarea
                 v-model="selectedGlobalTheme.css"
                 rows="6"
-                placeholder=".phone-status-bar { ... } .phone-bottom-nav { ... } .desktop-app-icon { ... }"
+                placeholder="body { background: ...; } button { border-radius: 999px; } .desktop-app-icon { ... }"
                 class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 font-mono text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
               />
+              <p
+                v-if="selectedGlobalTheme.css.trim()"
+                class="text-[11px] font-medium"
+                :class="scopedPreviewGlobalCss ? 'text-theme-accent-deep' : 'text-[#8C453E]'"
+              >
+                {{
+                  scopedPreviewGlobalCss
+                    ? '已解析有效样式并在上方实时预览（含 <style> 或代码块会自动剥离兼容）'
+                    : '未解析到有效 CSS 规则，请检查语法（需包含选择器和 { ... } 花括号）'
+                }}
+              </p>
               <p class="text-[11px] leading-relaxed text-theme-ink-muted">
-                可用选择器：.phone-status-bar · .phone-bottom-nav · .desktop-stage · .desktop-app-icon · .desktop-app-label · .desktop-widget-card
+                可用选择器：:root（可改 --theme-bg / --theme-surface / --theme-accent / --theme-ink）、body、button、.phone-status-bar、.phone-bottom-nav、.desktop-stage、.desktop-app-icon、.desktop-app-label、.desktop-widget-card（支持直接粘贴 &lt;style&gt; 或代码块）
               </p>
             </div>
           </div>
@@ -1305,7 +1348,7 @@ function handleResetSplashSettings() {
               class="min-h-[42px] flex-1 rounded-xl bg-theme-accent text-xs font-medium text-theme-on-accent"
               @click="handleSaveGlobalTheme"
             >
-              保存全局主题
+              保存并启用全局主题
             </button>
             <button
               v-if="activeGlobalThemeId !== selectedGlobalTheme.id"
@@ -2149,6 +2192,9 @@ function handleResetSplashSettings() {
 
           <div>
             <label class="block text-xs font-medium text-theme-accent-deep">附加 CSS 样式（可选，仅作用于该小组件）</label>
+            <p class="mt-0.5 text-[11px] text-theme-ink-muted">
+              优先级高于上方 HTML 内嵌 &lt;style&gt;，可直接覆盖背景、文字、圆角与按钮形状（支持直接粘贴 &lt;style&gt; 或代码块）。
+            </p>
             <textarea
               v-model="widgetDraft.css"
               rows="3"

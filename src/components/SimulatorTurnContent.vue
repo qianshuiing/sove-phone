@@ -1,27 +1,47 @@
 <script setup lang="ts">
 import { computed } from 'vue';
+import {
+  parseRichContentForDisplay,
+  resolveInteractiveBridgeCommand,
+  type InteractiveBridgeCommand,
+} from '../utils/interactiveSandboxEngine';
 import { classifyNovelLine, type NovelProseLine } from '../utils/simulatorEngine';
 import {
   buildScopedStoryStyles,
-  parseMixedStoryContent,
+  sanitizeAndScopeCss,
 } from '../utils/storyHtmlRenderer';
+import InteractiveHtmlSandbox from './InteractiveHtmlSandbox.vue';
 
-const props = defineProps<{
-  rawText: string;
-  scopeId: string;
-  isLightBackdrop: boolean;
-}>();
+const props = withDefaults(
+  defineProps<{
+    rawText: string;
+    scopeId: string;
+    isLightBackdrop: boolean;
+    charName?: string;
+    userName?: string;
+  }>(),
+  {
+    charName: '角色',
+    userName: '我',
+  }
+);
 
 const emit = defineEmits<{
   (e: 'select-option', optionText: string): void;
+  (e: 'bridge-command', cmd: InteractiveBridgeCommand): void;
 }>();
 
-// Strip only fenced CSS already handled inside parseMixedStoryContent; keep ```html / ```svg / <style>
-const parsed = computed(() => parseMixedStoryContent(props.rawText, props.scopeId));
+const parsed = computed(() => parseRichContentForDisplay(props.rawText, props.scopeId));
 
 const scopedCss = computed(() => {
   const themeId = props.isLightBackdrop ? 'cream_journal' : 'midnight_theater';
-  const base = buildScopedStoryStyles(props.scopeId, themeId, parsed.value.scopedStyles);
+  const base = buildScopedStoryStyles(
+    props.scopeId,
+    themeId,
+    parsed.value.scopedStyles
+      .map((css) => sanitizeAndScopeCss(css, props.scopeId))
+      .filter(Boolean)
+  );
   const s = `#${props.scopeId}`;
   const surfaceVars = props.isLightBackdrop
     ? `
@@ -58,15 +78,47 @@ function toNovelLines(chunk: string): NovelProseLine[] {
   return lines;
 }
 
+function dispatchCommand(cmd: InteractiveBridgeCommand) {
+  emit('bridge-command', cmd);
+  if ((cmd.kind === 'option' || cmd.kind === 'send') && cmd.text) {
+    emit('select-option', cmd.text);
+  }
+}
+
 function handleContentClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
   if (!target) return;
 
+  const cmdEl = target.closest<HTMLElement>(
+    '[data-send], [data-say], [data-message], [data-prompt], [data-fill], [data-input], [data-command], [data-slash]'
+  );
+  if (cmdEl) {
+    event.preventDefault();
+    event.stopPropagation();
+    const rawSlash = cmdEl.getAttribute('data-command') ?? cmdEl.getAttribute('data-slash');
+    const rawFill = cmdEl.getAttribute('data-fill') ?? cmdEl.getAttribute('data-input');
+    const rawSend =
+      cmdEl.getAttribute('data-send') ??
+      cmdEl.getAttribute('data-say') ??
+      cmdEl.getAttribute('data-message') ??
+      cmdEl.getAttribute('data-prompt');
+    const fallbackText = (cmdEl.textContent || '').replace(/\s+/g, ' ').trim();
+    const cmd =
+      rawSlash !== null
+        ? resolveInteractiveBridgeCommand({ action: 'slash', command: rawSlash || fallbackText })
+        : rawFill !== null
+          ? resolveInteractiveBridgeCommand({ action: 'fill', text: rawFill || fallbackText })
+          : resolveInteractiveBridgeCommand({ action: 'send', text: rawSend || fallbackText });
+    if (cmd) dispatchCommand(cmd);
+    return;
+  }
+
   const optionEl = target.closest<HTMLElement>(
-    '[data-story-option], [data-option], [data-choice], .story-option, .choice-btn, .story-options button, .choices button'
+    '[data-story-option], [data-option], [data-choice], .story-option, .choice-btn, .mufy-option, .option-btn, .story-options button, .choices button'
   );
   if (optionEl) {
     event.preventDefault();
+    event.stopPropagation();
     const rawOption =
       optionEl.dataset.storyOption ||
       optionEl.dataset.option ||
@@ -75,7 +127,7 @@ function handleContentClick(event: MouseEvent) {
       '';
     const cleanText = rawOption.replace(/\s+/g, ' ').trim();
     if (cleanText) {
-      emit('select-option', cleanText);
+      dispatchCommand({ kind: 'option', text: cleanText });
     }
     return;
   }
@@ -149,6 +201,18 @@ function handleMediaError(event: Event) {
           </p>
         </template>
       </div>
+
+      <InteractiveHtmlSandbox
+        v-else-if="seg.type === 'sandbox'"
+        :raw-html="seg.rawHtml"
+        :shared-css="seg.sharedCss"
+        :scope-id="seg.id"
+        :theme-id="isLightBackdrop ? 'cream_journal' : 'midnight_theater'"
+        :is-dark="!isLightBackdrop"
+        :char-name="charName"
+        :user-name="userName"
+        @command="dispatchCommand"
+      />
 
       <div
         v-else

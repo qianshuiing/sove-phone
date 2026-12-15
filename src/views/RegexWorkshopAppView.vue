@@ -12,8 +12,10 @@ import {
   Upload,
 } from 'lucide-vue-next';
 import ElasticSwitch from '../components/ElasticSwitch.vue';
+import StoryMixedContent from '../components/StoryMixedContent.vue';
 import { createId, useAppStore } from '../composables/useAppStore';
 import type { GlobalRegexRule } from '../types/models';
+import type { InteractiveBridgeCommand } from '../utils/interactiveSandboxEngine';
 import {
   applyRegexScripts,
   buildMacroContext,
@@ -101,6 +103,49 @@ const sandboxDisplayOutput = computed(() =>
     depth: sandboxDepth.value,
   })
 );
+
+const sandboxBridgeLogs = ref<string[]>([]);
+
+function handleSandboxBridgeCommand(cmd: InteractiveBridgeCommand) {
+  const labelMap: Record<InteractiveBridgeCommand['kind'], string> = {
+    send: '触发发送',
+    fill: '填入输入框',
+    trigger: '触发 AI 续写',
+    option: '触发选项',
+    toast: '提示消息',
+  };
+  const entry = `${labelMap[cmd.kind]}${cmd.text ? `：${cmd.text}` : ''}`;
+  sandboxBridgeLogs.value = [entry, ...sandboxBridgeLogs.value].slice(0, 5);
+}
+
+function loadSampleInteractiveCard() {
+  const openScript = '<' + 'script>';
+  const closeScript = '<' + '/script>';
+  sandboxInput.value = `<style>
+  .demo-card { border-radius: 14px; border: 1px solid var(--story-border); background: var(--story-surface); padding: 12px; }
+  .demo-title { font-weight: 700; color: var(--story-accent); margin-bottom: 6px; }
+  .demo-row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
+  .demo-btn { border: 1px solid var(--story-border); background: var(--story-accent-soft); color: var(--story-text); padding: 6px 12px; border-radius: 10px; cursor: pointer; font-size: 12px; }
+</style>
+<div class="demo-card">
+  <div class="demo-title">酒馆 / Mufy 互动卡片沙盒测试</div>
+  <div id="moodText">当前互动次数：<strong id="cnt">0</strong></div>
+  <div class="demo-row">
+    <button class="demo-btn" onclick="addCount()">点我交互 +1</button>
+    <button class="demo-btn" onclick="triggerSlash('/send 握住TA的手 | /trigger')">Slash 发送</button>
+    <button class="demo-btn" data-fill="我其实有点话想对你说……">填入输入框</button>
+  </div>
+</div>
+${openScript}
+  var n = Number(localStorage.getItem('demo_n') || '0');
+  document.getElementById('cnt').textContent = String(n);
+  function addCount() {
+    n += 1;
+    localStorage.setItem('demo_n', String(n));
+    document.getElementById('cnt').textContent = String(n);
+  }
+${closeScript}`;
+}
 
 function openNewRule() {
   notice.value = null;
@@ -720,7 +765,16 @@ function handleExportRules() {
         </div>
 
         <div>
-          <label class="block text-xs font-medium text-theme-accent-deep">输入待测试文本</label>
+          <div class="flex items-center justify-between gap-2">
+            <label class="block text-xs font-medium text-theme-accent-deep">输入待测试文本 / HTML 互动卡</label>
+            <button
+              type="button"
+              class="min-h-[28px] rounded-lg border border-theme-border bg-theme-tint px-2.5 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="loadSampleInteractiveCard"
+            >
+              载入互动卡示例
+            </button>
+          </div>
           <textarea
             v-model="sandboxInput"
             rows="4"
@@ -731,13 +785,48 @@ function handleExportRules() {
         <div class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface p-3">
           <div class="flex items-center gap-1.5 text-xs font-semibold text-theme-accent-deep">
             <FlaskConical :size="14" />
-            <span>展示层效果 (Display Layer)</span>
+            <span>沙盒交互渲染预览 (Live Sandbox)</span>
+          </div>
+          <div class="rounded-xl bg-theme-bg p-2.5">
+            <StoryMixedContent
+              :raw-content="sandboxDisplayOutput || '（输出为空）'"
+              scope-id="regex-workshop-live-preview"
+              theme-id="cream_journal"
+              :char-name="sandboxCharacter?.name || 'TA'"
+              :hide-status-bar="false"
+              @bridge-command="handleSandboxBridgeCommand"
+            />
+          </div>
+          <div
+            v-if="sandboxBridgeLogs.length > 0"
+            class="space-y-1 rounded-xl border border-dashed border-theme-border bg-theme-bg/70 px-2.5 py-2 text-[11px] text-theme-ink-muted"
+          >
+            <div class="flex items-center justify-between">
+              <span class="font-semibold text-theme-accent-deep">指令桥监听记录</span>
+              <button
+                type="button"
+                class="text-[10px] hover:text-theme-ink"
+                @click="sandboxBridgeLogs = []"
+              >
+                清空
+              </button>
+            </div>
+            <p v-for="(log, lIdx) in sandboxBridgeLogs" :key="lIdx" class="truncate">
+              · {{ log }}
+            </p>
+          </div>
+        </div>
+
+        <div class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface p-3">
+          <div class="flex items-center gap-1.5 text-xs font-semibold text-theme-accent-deep">
+            <FlaskConical :size="14" />
+            <span>展示层源码 (Display Layer)</span>
           </div>
           <pre class="whitespace-pre-wrap break-words rounded-xl bg-theme-bg p-2.5 font-mono text-xs text-theme-ink">{{ sandboxDisplayOutput || '（输出为空）' }}</pre>
 
           <div class="flex items-center gap-1.5 pt-1 text-xs font-semibold text-theme-accent-deep">
             <FlaskConical :size="14" />
-            <span>提示词层效果 (Prompt Layer)</span>
+            <span>提示词层源码 (Prompt Layer)</span>
           </div>
           <pre class="whitespace-pre-wrap break-words rounded-xl bg-theme-bg p-2.5 font-mono text-xs text-theme-ink">{{ sandboxPromptOutput || '（输出为空）' }}</pre>
         </div>

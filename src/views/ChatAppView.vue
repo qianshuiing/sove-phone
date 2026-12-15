@@ -1,8 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import {
   ArrowLeftRight,
   Baby,
+  Bell,
+  BellOff,
   Check,
   ChevronLeft,
   ChevronRight,
@@ -25,6 +27,7 @@ import {
   Search,
   Send,
   Smile,
+  Sparkles,
   Trash2,
   Undo2,
   User,
@@ -34,6 +37,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import ElasticSwitch from '../components/ElasticSwitch.vue';
+import StoryMixedContent from '../components/StoryMixedContent.vue';
 import { useAppStore } from '../composables/useAppStore';
 import type { CharacterProfile, ChatMessage, IslandChildProfile } from '../types/models';
 import {
@@ -42,6 +46,7 @@ import {
   requestMessageTranslation,
   splitBurstVariants,
 } from '../utils/chatPromptEngine';
+import { requestProactiveCharacterTopicMessage } from '../utils/proactiveChatEngine';
 import {
   getChildCareReaction,
   getChildStageLabel,
@@ -62,6 +67,10 @@ import {
   resolveChatVisual,
   scopeChatCss,
 } from '../utils/themeCssEngine';
+import {
+  containsRichHtmlCard,
+  type InteractiveBridgeCommand,
+} from '../utils/interactiveSandboxEngine';
 import { getEffectiveNow } from '../utils/timeEngine';
 
 const emit = defineEmits<{
@@ -121,6 +130,14 @@ const {
   getChildrenForCharacter,
   appendChildChatMessage,
   characterRelations,
+  proactiveUnreadByChar,
+  pendingOpenSingleChatId,
+  lastChatActivityRealAtByChar,
+  isChatAiBusy,
+  setActiveSingleChatRoomId,
+  consumePendingOpenSingleChat,
+  consumePendingSingleChatPrefill,
+  recordProactiveDelivery,
 } = useAppStore();
 
 const chatTab = ref<'single' | 'group'>('single');
@@ -151,6 +168,7 @@ const messageListRef = ref<HTMLElement | null>(null);
 const showPlusTray = ref(false);
 const showMaskPicker = ref(false);
 const showRoomSheet = ref(false);
+const showProactiveSettingsSheet = ref(false);
 const chatListSearch = ref('');
 const selectedMessageId = ref<string | null>(null);
 const confirmingRecallId = ref<string | null>(null);
@@ -316,6 +334,70 @@ function toggleManualTriggerMode(next?: boolean) {
   updateTavernSettings({ chatManualTriggerMode: target });
 }
 
+interface ProactiveFrequencyOption {
+  key: '2h' | '6h' | '24h' | 'off';
+  label: string;
+  enabled: boolean;
+  minutes?: number;
+}
+
+const PROACTIVE_FREQUENCY_OPTIONS: ProactiveFrequencyOption[] = [
+  { key: '2h', label: '2H', enabled: true, minutes: 120 },
+  { key: '6h', label: '6H', enabled: true, minutes: 360 },
+  { key: '24h', label: '24H', enabled: true, minutes: 1440 },
+  { key: 'off', label: '不主动', enabled: false },
+];
+
+const PROACTIVE_MAX_OPTIONS = [1, 2, 3];
+
+const isProactiveEnabled = computed(
+  () => tavernSettings.value.proactiveChatEnabled !== false
+);
+
+const proactiveIntervalMinutes = computed(
+  () => tavernSettings.value.proactiveChatIntervalMinutes ?? 120
+);
+
+const activeProactiveOptionKey = computed<'2h' | '6h' | '24h' | 'off'>(() => {
+  if (!isProactiveEnabled.value) return 'off';
+  const mins = proactiveIntervalMinutes.value;
+  if (mins >= 1440) return '24h';
+  if (mins >= 360) return '6h';
+  return '2h';
+});
+
+const proactiveFrequencyStatusText = computed(() => {
+  switch (activeProactiveOptionKey.value) {
+    case '2h':
+      return '每 2H';
+    case '6h':
+      return '每 6H';
+    case '24h':
+      return '每 24H';
+    case 'off':
+      return '不主动';
+  }
+});
+
+const proactiveMaxConsecutive = computed(
+  () => tavernSettings.value.proactiveChatMaxConsecutive ?? 1
+);
+
+function selectProactiveFrequency(opt: ProactiveFrequencyOption) {
+  if (!opt.enabled) {
+    updateTavernSettings({ proactiveChatEnabled: false });
+    return;
+  }
+  updateTavernSettings({
+    proactiveChatEnabled: true,
+    proactiveChatIntervalMinutes: opt.minutes ?? 120,
+  });
+}
+
+function setProactiveMaxConsecutive(maxCount: number) {
+  updateTavernSettings({ proactiveChatMaxConsecutive: maxCount });
+}
+
 const activeBoundMaskId = computed(() => {
   if (activeCharacter.value) return getCharacterBoundMaskId(activeCharacter.value.id);
   if (activeGroup.value) return getGroupBoundMaskId(activeGroup.value.id);
@@ -395,6 +477,8 @@ function flushPendingDelivery() {
 }
 
 onBeforeUnmount(() => {
+  setActiveSingleChatRoomId(null);
+  isChatAiBusy.value = false;
   cancelBurstDelivery();
   if (voiceTimer) clearTimeout(voiceTimer);
   if (activeAudioEl) {
@@ -407,15 +491,53 @@ onBeforeUnmount(() => {
   voiceAudioCache.clear();
 });
 
+watch(
+  [isReplying, isTypingDelivering],
+  ([replying, delivering]) => {
+    isChatAiBusy.value = replying || delivering;
+  },
+  { immediate: true }
+);
+
+watch(
+  activeSingleId,
+  (charId) => {
+    setActiveSingleChatRoomId(charId ?? null);
+  },
+  { immediate: true }
+);
+
 function openSingleChat(characterId: string) {
   cancelBurstDelivery();
   ensureActiveArchive(characterId);
   activeGroupId.value = null;
   activeChildChatId.value = null;
   activeSingleId.value = characterId;
+  setActiveSingleChatRoomId(characterId);
   resetRoomUiState();
   scrollToBottom();
 }
+
+onMounted(() => {
+  const pendingId = consumePendingOpenSingleChat();
+  if (pendingId && characters.value.some((c) => c.id === pendingId)) {
+    chatTab.value = 'single';
+    openSingleChat(pendingId);
+    const prefill = consumePendingSingleChatPrefill(pendingId);
+    if (prefill) draftMessage.value = prefill;
+  }
+});
+
+watch(pendingOpenSingleChatId, (pendingId) => {
+  if (!pendingId) return;
+  const targetId = consumePendingOpenSingleChat();
+  if (targetId && characters.value.some((c) => c.id === targetId)) {
+    chatTab.value = 'single';
+    openSingleChat(targetId);
+    const prefill = consumePendingSingleChatPrefill(targetId);
+    if (prefill) draftMessage.value = prefill;
+  }
+});
 
 function openChildChat(childId: string) {
   cancelBurstDelivery();
@@ -778,6 +900,92 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
   }
 }
 
+async function triggerProactiveTopicNow() {
+  if (!activeCharacter.value) return;
+  if (isReplying.value || isTypingDelivering.value) return;
+
+  const speaker = activeCharacter.value;
+  replyError.value = '';
+  showPlusTray.value = false;
+  showRoomSheet.value = false;
+
+  const archive = ensureActiveArchive(speaker.id);
+  const idleElapsedMs = lastChatActivityRealAtByChar.value[speaker.id]
+    ? Math.max(0, Date.now() - lastChatActivityRealAtByChar.value[speaker.id])
+    : 0;
+
+  isReplying.value = true;
+  try {
+    const res = await requestProactiveCharacterTopicMessage({
+      character: speaker,
+      worldBooks: worldBooks.value,
+      archive,
+      messages: activeMessages.value,
+      stickers: stickers.value,
+      preset: activePreset.value,
+      settings: aiSettings.value,
+      profile: activeChatApiProfile.value,
+      userMask: activeUserMask.value,
+      timeSettings: timeSettings.value,
+      globalRegexRules: globalRegexRules.value,
+      tavernSettings: tavernSettings.value,
+      behaviorPolicy: resolveEffectiveBehaviorPolicy(speaker.id),
+      familyState: getPairFamilyState(speaker.id),
+      pairChildren: getChildrenForCharacter(speaker.id),
+      allCharacters: characters.value,
+      characterRelations: characterRelations.value,
+      storyMessages: storyChats.value[speaker.id] ?? [],
+      idleElapsedMs,
+      onTokenUsage: recordTokenUsage,
+    });
+
+    if (!res.ok) {
+      replyError.value = res.error;
+      return;
+    }
+
+    const payloads: PendingPacedPayload[] = [];
+    for (const variant of res.variants) {
+      let resolvedImageUrl = variant.imageUrl;
+      if (
+        variant.messageType === 'image' &&
+        variant.imagePrompt &&
+        imageApiSettings.value.enabled
+      ) {
+        const imgRes = await generateImageViaApi(
+          imageApiSettings.value,
+          variant.imagePrompt
+        );
+        if (imgRes.ok) {
+          resolvedImageUrl = imgRes.url;
+        }
+      }
+      payloads.push({
+        senderRole: 'character',
+        senderId: speaker.id,
+        senderName: speaker.name,
+        messageType: variant.messageType,
+        content: variant.content,
+        voiceDuration: variant.voiceDuration,
+        transferAmount: variant.transferAmount,
+        transferNote: variant.transferNote,
+        transferStatus: variant.transferStatus,
+        stickerUrl: variant.stickerUrl,
+        stickerName: variant.stickerName,
+        imageUrl: resolvedImageUrl,
+        imagePrompt: variant.imagePrompt,
+      });
+    }
+
+    deliverPayloadsPaced(payloads, speaker.name, (payload) => {
+      appendSingleRichMessage(speaker.id, payload);
+    });
+    recordProactiveDelivery(speaker.id, { markUnread: false });
+  } finally {
+    isReplying.value = false;
+  }
+}
+
 async function regenerateMessage(msg: ChatMessage) {
   const target = currentChatTarget();
   if (!target || msg.senderRole !== 'character' || isReplying.value) return;
@@ -941,6 +1149,29 @@ async function sendTextMessage() {
 
   if (!isManualTriggerMode.value) {
     await triggerAiReply();
+  }
+}
+
+async function handleChatBridgeCommand(cmd: InteractiveBridgeCommand) {
+  if (cmd.kind === 'fill') {
+    if (cmd.text) draftMessage.value = cmd.text;
+    return;
+  }
+  if (cmd.kind === 'toast' && cmd.text) {
+    summaryBanner.value = cmd.text;
+    window.setTimeout(() => {
+      if (summaryBanner.value === cmd.text) summaryBanner.value = '';
+    }, 2600);
+    return;
+  }
+  if (isReplying.value || isTypingDelivering.value) return;
+  if (cmd.kind === 'trigger') {
+    await triggerAiReply();
+    return;
+  }
+  if ((cmd.kind === 'send' || cmd.kind === 'option') && cmd.text) {
+    draftMessage.value = cmd.text;
+    await sendTextMessage();
   }
 }
 
@@ -1800,24 +2031,35 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
             }}
           </p>
           <div
-            v-if="activeCharacter && availableCardGreetings.length > 0"
+            v-if="activeCharacter"
             class="mt-4 flex flex-col items-center gap-2"
           >
+            <template v-if="availableCardGreetings.length > 0">
+              <button
+                type="button"
+                class="min-h-[40px] rounded-xl border border-theme-border bg-theme-tint px-4 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover"
+                @click="sendGreetingFromCard"
+              >
+                载入角色开场白{{ availableCardGreetings.length > 1 ? ` (${selectedGreetingIndex + 1}/${availableCardGreetings.length})` : '' }}
+              </button>
+              <div v-if="availableCardGreetings.length > 1" class="flex items-center gap-2 text-[11px] text-theme-ink-muted">
+                <button type="button" class="rounded-lg border border-theme-border bg-theme-surface px-2 py-0.5 hover:bg-theme-tint-hover" @click="cycleGreetingOption(-1)">
+                  上一条备选
+                </button>
+                <button type="button" class="rounded-lg border border-theme-border bg-theme-surface px-2 py-0.5 hover:bg-theme-tint-hover" @click="cycleGreetingOption(1)">
+                  下一条备选
+                </button>
+              </div>
+            </template>
             <button
               type="button"
-              class="min-h-[40px] rounded-xl border border-theme-border bg-theme-tint px-4 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover"
-              @click="sendGreetingFromCard"
+              :disabled="isReplying || isTypingDelivering"
+              class="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-theme-accent/50 bg-theme-surface px-4 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover disabled:opacity-45"
+              @click="triggerProactiveTopicNow"
             >
-              载入角色开场白{{ availableCardGreetings.length > 1 ? ` (${selectedGreetingIndex + 1}/${availableCardGreetings.length})` : '' }}
+              <Sparkles :size="14" />
+              <span>让TA主动找个新话题</span>
             </button>
-            <div v-if="availableCardGreetings.length > 1" class="flex items-center gap-2 text-[11px] text-theme-ink-muted">
-              <button type="button" class="rounded-lg border border-theme-border bg-theme-surface px-2 py-0.5 hover:bg-theme-tint-hover" @click="cycleGreetingOption(-1)">
-                上一条备选
-              </button>
-              <button type="button" class="rounded-lg border border-theme-border bg-theme-surface px-2 py-0.5 hover:bg-theme-tint-hover" @click="cycleGreetingOption(1)">
-                下一条备选
-              </button>
-            </div>
           </div>
         </div>
 
@@ -1866,7 +2108,14 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
               </div>
 
             <!-- Message Bubble Body (click to toggle action menu) -->
-            <div class="max-w-[82%]">
+            <div
+              :class="
+                (!msg.messageType || msg.messageType === 'text') &&
+                containsRichHtmlCard(renderDisplayText(msg, msgIdx))
+                  ? 'w-full max-w-[92%]'
+                  : 'max-w-[82%]'
+              "
+            >
               <!-- 1. Voice Bubble -->
               <div
                 v-if="msg.messageType === 'voice'"
@@ -2030,7 +2279,28 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
                 </p>
               </div>
 
-              <!-- 5. Plain Text Bubble -->
+              <!-- 5. Rich HTML / Interactive Sandbox Card or Plain Text Bubble -->
+              <div
+                v-else-if="containsRichHtmlCard(renderDisplayText(msg, msgIdx))"
+                class="w-full cursor-pointer px-3 py-2.5 text-sm leading-relaxed transition-all"
+                :class="getBubbleStyleClass(msg.senderRole)"
+                :style="getBubbleInlineStyle(msg.senderRole)"
+                @click="toggleMessageMenu(msg.id)"
+              >
+                <StoryMixedContent
+                  :raw-content="renderDisplayText(msg, msgIdx)"
+                  :scope-id="`chat-msg-${msg.id}`"
+                  theme-id="cream_journal"
+                  :char-name="activeRoomSpeaker?.name || 'TA'"
+                  :user-name="activeUserMask?.name?.trim() || '我'"
+                  :hide-status-bar="false"
+                  :dialogue-highlight="false"
+                  :quote-color="activeRoomVisual.quoteTextColor || ''"
+                  :italics-color="activeRoomVisual.italicsTextColor || ''"
+                  @bridge-command="handleChatBridgeCommand"
+                />
+              </div>
+
               <div
                 v-else
                 class="cursor-pointer px-3.5 py-2.5 text-sm leading-relaxed whitespace-pre-wrap break-words transition-all"
@@ -2218,8 +2488,24 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
       <!-- Plus Expansion Tray -->
       <div
         v-if="showPlusTray"
-        class="relative z-10 shrink-0 border-t border-theme-border bg-theme-surface-soft/90 px-3 py-3 backdrop-blur-md"
+        class="relative z-10 shrink-0 space-y-2 border-t border-theme-border bg-theme-surface-soft/90 px-3 py-3 backdrop-blur-md"
       >
+        <button
+          v-if="activeCharacter"
+          type="button"
+          :disabled="isReplying || isTypingDelivering"
+          class="flex min-h-[40px] w-full items-center justify-between rounded-2xl border border-theme-accent/45 bg-theme-tint px-3.5 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover disabled:opacity-50"
+          @click="triggerProactiveTopicNow"
+        >
+          <span class="flex items-center gap-1.5">
+            <Sparkles :size="15" />
+            <span>让 {{ activeCharacter.name }} 主动找新话题</span>
+          </span>
+          <span class="text-[11px] text-theme-ink-muted">
+            {{ proactiveFrequencyStatusText }}
+          </span>
+        </button>
+
         <div class="grid grid-cols-3 gap-2">
           <button
             type="button"
@@ -2491,7 +2777,18 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           <Plus :size="16" :stroke-width="2.2" />
           <span class="whitespace-nowrap shrink-0">建群</span>
         </button>
-        <div v-else class="w-[68px]" aria-hidden="true" />
+        <button
+          v-else
+          type="button"
+          title="角色主动找话题设置"
+          aria-label="角色主动找话题设置"
+          class="flex min-h-[44px] items-center gap-1 rounded-xl px-2.5 text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover"
+          @click="showProactiveSettingsSheet = true"
+        >
+          <Bell v-if="isProactiveEnabled" :size="15" />
+          <BellOff v-else :size="15" class="text-theme-ink-muted" />
+          <span class="whitespace-nowrap shrink-0">主动</span>
+        </button>
       </div>
 
       <!-- Segmented Switch & Search: 单人 / 群聊 -->
@@ -2570,16 +2867,24 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
             class="flex min-h-[64px] w-full items-center gap-3 rounded-2xl border border-theme-border bg-theme-surface-soft/75 p-3 text-left transition-colors duration-150 hover:bg-theme-tint-hover active:scale-[0.99]"
             @click="openSingleChat(char.id)"
           >
-            <div class="flex h-12 w-12 shrink-0 items-center justify-center overflow-hidden rounded-2xl border border-theme-border bg-theme-tint text-theme-ink-muted">
-              <img
-                v-if="char.avatar && !avatarErrorMap[char.id]"
-                :src="char.avatar"
-                :alt="char.name"
-                referrerPolicy="no-referrer"
-                class="h-full w-full object-cover"
-                @error="avatarErrorMap[char.id] = true"
-              />
-              <User v-else :size="22" :stroke-width="1.8" />
+            <div class="relative shrink-0">
+              <div class="flex h-12 w-12 items-center justify-center overflow-hidden rounded-2xl border border-theme-border bg-theme-tint text-theme-ink-muted">
+                <img
+                  v-if="char.avatar && !avatarErrorMap[char.id]"
+                  :src="char.avatar"
+                  :alt="char.name"
+                  referrerPolicy="no-referrer"
+                  class="h-full w-full object-cover"
+                  @error="avatarErrorMap[char.id] = true"
+                />
+                <User v-else :size="22" :stroke-width="1.8" />
+              </div>
+              <span
+                v-if="(proactiveUnreadByChar[char.id] ?? 0) > 0"
+                class="pointer-events-none absolute -right-1 -top-1 flex h-5 min-w-[20px] items-center justify-center rounded-full border-2 border-theme-surface bg-[#DC4C42] px-1 text-[10px] font-semibold text-white tabular-nums"
+              >
+                {{ (proactiveUnreadByChar[char.id] ?? 0) > 99 ? '99+' : proactiveUnreadByChar[char.id] }}
+              </span>
             </div>
 
             <div class="min-w-0 flex-1">
@@ -3296,6 +3601,71 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           />
         </div>
 
+        <!-- Proactive Character Topic Messaging -->
+        <div class="space-y-3 rounded-2xl border border-theme-border bg-theme-surface p-3">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <p class="text-xs font-semibold text-theme-ink">
+                角色主动找话题（{{ proactiveFrequencyStatusText }}）
+              </p>
+              <p class="mt-0.5 text-[11px] leading-relaxed text-theme-ink-muted">
+                可手动选择间隔 2H、6H、24H 自动找你搭话，或设为「不主动」
+              </p>
+            </div>
+          </div>
+
+          <div class="grid grid-cols-4 gap-1.5">
+            <button
+              v-for="opt in PROACTIVE_FREQUENCY_OPTIONS"
+              :key="opt.key"
+              type="button"
+              class="min-h-[36px] rounded-xl border text-xs font-medium transition-colors"
+              :class="
+                activeProactiveOptionKey === opt.key
+                  ? 'border-theme-accent bg-theme-accent text-theme-on-accent'
+                  : 'border-theme-border bg-theme-surface-soft text-theme-ink-muted hover:text-theme-ink'
+              "
+              @click="selectProactiveFrequency(opt)"
+            >
+              {{ opt.label }}
+            </button>
+          </div>
+
+          <div
+            v-if="isProactiveEnabled"
+            class="flex items-center justify-between gap-2 border-t border-theme-border pt-2.5"
+          >
+            <span class="text-[11px] font-medium text-theme-accent-deep">未回前最多连续发起</span>
+            <div class="flex items-center gap-1.5">
+              <button
+                v-for="cnt in PROACTIVE_MAX_OPTIONS"
+                :key="cnt"
+                type="button"
+                class="min-h-[30px] min-w-[38px] rounded-lg border px-2 text-[11px] font-medium tabular-nums transition-colors"
+                :class="
+                  proactiveMaxConsecutive === cnt
+                    ? 'border-theme-accent bg-theme-tint text-theme-accent-deep'
+                    : 'border-theme-border bg-theme-surface-soft text-theme-ink-muted'
+                "
+                @click="setProactiveMaxConsecutive(cnt)"
+              >
+                {{ cnt }}次
+              </button>
+            </div>
+          </div>
+
+          <button
+            v-if="activeCharacter"
+            type="button"
+            :disabled="isReplying || isTypingDelivering"
+            class="flex min-h-[40px] w-full items-center justify-center gap-1.5 rounded-xl border border-theme-accent/50 bg-theme-tint text-xs font-medium text-theme-accent-deep transition-colors hover:bg-theme-tint-hover disabled:opacity-45"
+            @click="triggerProactiveTopicNow"
+          >
+            <Sparkles :size="14" />
+            <span>让 {{ activeCharacter.name }} 立即找个新话题</span>
+          </button>
+        </div>
+
         <div class="space-y-2">
           <div class="flex items-center justify-between">
             <span class="text-xs font-medium text-theme-accent-deep">聊天气泡皮肤</span>
@@ -3366,6 +3736,88 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
               <Download :size="14" />
               <span>导出 JSON</span>
             </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Chat List Proactive Topic Settings Sheet -->
+    <div
+      v-if="showProactiveSettingsSheet"
+      class="absolute inset-0 z-30 flex items-end bg-theme-ink/25"
+      @click.self="showProactiveSettingsSheet = false"
+    >
+      <div class="max-h-[75%] w-full space-y-4 overflow-y-auto rounded-t-[28px] border-t border-theme-border bg-theme-bg p-4 pb-10 shadow-lg">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold text-theme-ink">角色主动找话题</h2>
+            <p class="mt-0.5 text-[11px] text-theme-ink-muted">
+              后台待机或聊天窗安静时，角色会自己找新话题来联系你
+            </p>
+          </div>
+          <button
+            type="button"
+            aria-label="关闭"
+            class="p-1 text-theme-ink-muted"
+            @click="showProactiveSettingsSheet = false"
+          >
+            <X :size="18" />
+          </button>
+        </div>
+
+        <div class="space-y-3 rounded-2xl border border-theme-border bg-theme-surface p-3.5">
+          <div>
+            <div class="flex items-center justify-between">
+              <span class="text-xs font-medium text-theme-accent-deep">触发间隔设置（手动选择）</span>
+              <span class="text-[11px] font-medium text-theme-ink-muted tabular-nums">
+                {{ proactiveFrequencyStatusText }}
+              </span>
+            </div>
+            <p class="mt-1 text-[11px] leading-relaxed text-theme-ink-muted">
+              开启后，即使切到桌面或其他应用，角色空闲到达设定时长也会弹窗提示并在聊天图标展示未读数
+            </p>
+            <div class="mt-2.5 grid grid-cols-4 gap-1.5">
+              <button
+                v-for="opt in PROACTIVE_FREQUENCY_OPTIONS"
+                :key="opt.key"
+                type="button"
+                class="min-h-[38px] rounded-xl border text-xs font-medium transition-colors"
+                :class="
+                  activeProactiveOptionKey === opt.key
+                    ? 'border-theme-accent bg-theme-accent text-theme-on-accent'
+                    : 'border-theme-border bg-theme-surface-soft text-theme-ink-muted hover:text-theme-ink'
+                "
+                @click="selectProactiveFrequency(opt)"
+              >
+                {{ opt.label }}
+              </button>
+            </div>
+          </div>
+
+          <div
+            v-if="isProactiveEnabled"
+            class="flex items-center justify-between border-t border-theme-border pt-3"
+          >
+            <div>
+              <p class="text-xs font-medium text-theme-accent-deep">未回前最多连续发起</p>
+              <p class="mt-0.5 text-[11px] text-theme-ink-muted">你回复任意消息后会自动重置计数</p>
+            </div>
+            <div class="flex items-center gap-1.5">
+              <button
+                v-for="cnt in PROACTIVE_MAX_OPTIONS"
+                :key="cnt"
+                type="button"
+                class="min-h-[32px] min-w-[40px] rounded-xl border px-2 text-xs font-medium tabular-nums transition-colors"
+                :class="
+                  proactiveMaxConsecutive === cnt
+                    ? 'border-theme-accent bg-theme-tint text-theme-accent-deep'
+                    : 'border-theme-border bg-theme-surface-soft text-theme-ink-muted'
+                "
+                @click="setProactiveMaxConsecutive(cnt)"
+              >
+                {{ cnt }}次
+              </button>
+            </div>
           </div>
         </div>
       </div>

@@ -112,6 +112,10 @@ const gridRef = ref<HTMLElement | null>(null);
 const activeDrag = ref<ActiveDragState | null>(null);
 const hoverDropPageIndex = ref<number | null>(null);
 
+const chatUnreadTotal = computed(() =>
+  Object.values(store.proactiveUnreadByChar.value).reduce((sum, n) => sum + (n || 0), 0)
+);
+
 watch(
   () => store.customAppIcons.value,
   () => {
@@ -876,37 +880,45 @@ onBeforeUnmount(() => {
               class="desktop-app-tile group flex h-full w-full flex-col items-center justify-center gap-1.5 rounded-2xl p-1 text-center transition-transform duration-150 ease-out active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-theme-accent/60"
               @click="handleItemClick(item)"
             >
-              <span
-                class="desktop-app-icon flex h-13 w-13 items-center justify-center overflow-hidden rounded-[18px] border transition-all duration-150 group-hover:-translate-y-0.5 group-hover:shadow-md sm:h-14 sm:w-14"
-                :class="getAppIconClasses(item.appId)"
-                :style="getDesktopIconFrameStyle(Boolean(item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]))"
-              >
-                <img
-                  v-if="item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]"
-                  :src="store.customAppIcons.value[item.appId]"
-                  :alt="getAppLabel(item.appId)"
-                  referrerPolicy="no-referrer"
-                  draggable="false"
-                  class="h-full w-full object-cover"
-                  @error="item.appId && (iconErrorMap[item.appId] = true)"
-                />
-                <template v-else>
-                  <MessageCircle v-if="item.appId === 'chat'" :size="24" :stroke-width="1.9" />
-                  <Feather v-else-if="item.appId === 'story'" :size="24" :stroke-width="1.9" />
-                  <Contact v-else-if="item.appId === 'contacts'" :size="24" :stroke-width="1.9" />
-                  <BookOpen v-else-if="item.appId === 'worldbook'" :size="24" :stroke-width="1.9" />
-                  <Brain v-else-if="item.appId === 'memory'" :size="24" :stroke-width="1.9" />
-                  <VenetianMask v-else-if="item.appId === 'mask'" :size="24" :stroke-width="1.9" />
-                  <Palette v-else-if="item.appId === 'theme'" :size="24" :stroke-width="1.9" />
-                  <Regex v-else-if="item.appId === 'regex'" :size="24" :stroke-width="1.9" />
-                  <Zap v-else-if="item.appId === 'quickreply'" :size="24" :stroke-width="1.9" />
-                  <Activity v-else-if="item.appId === 'promptlab'" :size="24" :stroke-width="1.9" />
-                  <Wrench v-else-if="item.appId === 'toolbox'" :size="24" :stroke-width="1.9" />
-                  <Terminal v-else-if="item.appId === 'zcode'" :size="24" :stroke-width="1.9" />
-                  <Aperture v-else-if="item.appId === 'moments'" :size="24" :stroke-width="1.9" />
-                  <GraduationCap v-else-if="item.appId === 'xubuxue'" :size="24" :stroke-width="1.9" />
-                  <Settings v-else :size="24" :stroke-width="1.9" />
-                </template>
+              <span class="relative inline-flex">
+                <span
+                  class="desktop-app-icon flex h-13 w-13 items-center justify-center overflow-hidden rounded-[18px] border transition-all duration-150 group-hover:-translate-y-0.5 group-hover:shadow-md sm:h-14 sm:w-14"
+                  :class="getAppIconClasses(item.appId)"
+                  :style="getDesktopIconFrameStyle(Boolean(item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]))"
+                >
+                  <img
+                    v-if="item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]"
+                    :src="store.customAppIcons.value[item.appId]"
+                    :alt="getAppLabel(item.appId)"
+                    referrerPolicy="no-referrer"
+                    draggable="false"
+                    class="h-full w-full object-cover"
+                    @error="item.appId && (iconErrorMap[item.appId] = true)"
+                  />
+                  <template v-else>
+                    <MessageCircle v-if="item.appId === 'chat'" :size="24" :stroke-width="1.9" />
+                    <Feather v-else-if="item.appId === 'story'" :size="24" :stroke-width="1.9" />
+                    <Contact v-else-if="item.appId === 'contacts'" :size="24" :stroke-width="1.9" />
+                    <BookOpen v-else-if="item.appId === 'worldbook'" :size="24" :stroke-width="1.9" />
+                    <Brain v-else-if="item.appId === 'memory'" :size="24" :stroke-width="1.9" />
+                    <VenetianMask v-else-if="item.appId === 'mask'" :size="24" :stroke-width="1.9" />
+                    <Palette v-else-if="item.appId === 'theme'" :size="24" :stroke-width="1.9" />
+                    <Regex v-else-if="item.appId === 'regex'" :size="24" :stroke-width="1.9" />
+                    <Zap v-else-if="item.appId === 'quickreply'" :size="24" :stroke-width="1.9" />
+                    <Activity v-else-if="item.appId === 'promptlab'" :size="24" :stroke-width="1.9" />
+                    <Wrench v-else-if="item.appId === 'toolbox'" :size="24" :stroke-width="1.9" />
+                    <Terminal v-else-if="item.appId === 'zcode'" :size="24" :stroke-width="1.9" />
+                    <Aperture v-else-if="item.appId === 'moments'" :size="24" :stroke-width="1.9" />
+                    <GraduationCap v-else-if="item.appId === 'xubuxue'" :size="24" :stroke-width="1.9" />
+                    <Settings v-else :size="24" :stroke-width="1.9" />
+                  </template>
+                </span>
+                <span
+                  v-if="item.appId === 'chat' && chatUnreadTotal > 0"
+                  class="pointer-events-none absolute -right-1 -top-1 z-20 flex h-5 min-w-[20px] items-center justify-center rounded-full border-2 border-theme-bg bg-[#DC4C42] px-1 text-[10px] font-semibold text-white tabular-nums shadow-xs"
+                >
+                  {{ chatUnreadTotal > 99 ? '99+' : chatUnreadTotal }}
+                </span>
               </span>
 
               <span class="desktop-app-label max-w-full truncate whitespace-nowrap text-[11px] font-medium text-theme-ink">

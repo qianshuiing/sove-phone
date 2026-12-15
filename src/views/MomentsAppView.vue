@@ -72,6 +72,43 @@ const activeCommentTarget = ref<{
   replyToName?: string;
 } | null>(null);
 const commentInputText = ref('');
+const isManageMode = ref(false);
+const pendingDeletePostId = ref<string | null>(null);
+const confirmClearAll = ref(false);
+
+function handleDeletePost(postId: string) {
+  if (!isManageMode.value && pendingDeletePostId.value !== postId) {
+    pendingDeletePostId.value = postId;
+    window.setTimeout(() => {
+      if (pendingDeletePostId.value === postId) {
+        pendingDeletePostId.value = null;
+      }
+    }, 3200);
+    return;
+  }
+  pendingDeletePostId.value = null;
+  store.deleteMomentsPost(postId);
+  setNotice(true, '已删除该条圈子记录');
+}
+
+function handleDeleteComment(postId: string, commentId: string) {
+  store.deleteMomentsComment(postId, commentId);
+  setNotice(true, '已删除该条评论记录');
+}
+
+function handleClearAllMoments() {
+  if (!confirmClearAll.value) {
+    confirmClearAll.value = true;
+    window.setTimeout(() => {
+      confirmClearAll.value = false;
+    }, 3500);
+    return;
+  }
+  confirmClearAll.value = false;
+  isManageMode.value = false;
+  store.clearAllMomentsPosts();
+  setNotice(true, '已清空圈子里的全部记录');
+}
 
 function setNotice(ok: boolean, text: string) {
   noticeBanner.value = { ok, text };
@@ -389,13 +426,28 @@ onMounted(() => {
 
       <div class="flex items-center gap-1">
         <button
+          v-if="posts.length > 0"
+          type="button"
+          class="flex min-h-[38px] items-center gap-1 rounded-xl border px-2.5 text-xs font-medium transition active:scale-95"
+          :class="
+            isManageMode
+              ? 'border-[#DEB1A8] bg-[#FAF0EE] text-[#9A433B]'
+              : 'border-theme-border bg-theme-surface-soft text-theme-ink-muted hover:text-theme-ink'
+          "
+          @click="isManageMode = !isManageMode; confirmClearAll = false; pendingDeletePostId = null"
+        >
+          <Trash2 :size="13" />
+          <span class="whitespace-nowrap">{{ isManageMode ? '完成' : '管理' }}</span>
+        </button>
+
+        <button
           type="button"
           :disabled="isRefreshing"
           class="flex min-h-[38px] items-center gap-1 rounded-xl border border-theme-border bg-theme-surface-soft px-2.5 text-xs font-medium text-theme-accent-deep transition hover:bg-theme-tint-hover active:scale-95 disabled:opacity-60"
           @click="handleRefreshMoments(false)"
         >
           <RefreshCw :size="13" :class="isRefreshing ? 'animate-spin' : ''" />
-          <span class="whitespace-nowrap">刷新圈子</span>
+          <span class="whitespace-nowrap">刷新</span>
         </button>
 
         <button
@@ -439,6 +491,26 @@ onMounted(() => {
       </div>
 
       <div class="space-y-3 px-4">
+        <!-- Manage Records Bar -->
+        <div
+          v-if="isManageMode && posts.length > 0"
+          class="flex items-center justify-between gap-2 rounded-2xl border border-[#E5C9C5] bg-[#FAF0EE] px-3.5 py-2.5 text-xs text-[#8D4942]"
+        >
+          <span>可删除任意动态或单条评论（不影响记忆库）</span>
+          <button
+            type="button"
+            class="shrink-0 rounded-xl px-2.5 py-1.5 text-[11px] font-semibold whitespace-nowrap transition-colors"
+            :class="
+              confirmClearAll
+                ? 'bg-[#B44A3E] text-white'
+                : 'border border-[#DEB1A8] bg-white text-[#9A433B]'
+            "
+            @click="handleClearAllMoments"
+          >
+            {{ confirmClearAll ? '再点确认清空' : '清空全部' }}
+          </button>
+        </div>
+
         <!-- Toast / Feedback Banner -->
         <div
           v-if="noticeBanner"
@@ -595,13 +667,18 @@ onMounted(() => {
 
               <div class="flex items-center gap-1.5">
                 <button
-                  v-if="post.authorType === 'user'"
                   type="button"
                   aria-label="删除动态"
-                  class="flex h-7 w-7 items-center justify-center rounded-lg text-theme-ink-muted hover:bg-[#FAF0EE] hover:text-[#A44A42]"
-                  @click="store.deleteMomentsPost(post.id)"
+                  class="flex h-7 items-center justify-center gap-1 rounded-lg px-1.5 text-[11px] transition-colors whitespace-nowrap"
+                  :class="
+                    pendingDeletePostId === post.id || isManageMode
+                      ? 'bg-[#FAF0EE] text-[#A44A42]'
+                      : 'text-theme-ink-muted hover:bg-[#FAF0EE] hover:text-[#A44A42]'
+                  "
+                  @click="handleDeletePost(post.id)"
                 >
                   <Trash2 :size="12" />
+                  <span v-if="pendingDeletePostId === post.id">确认删除</span>
                 </button>
 
                 <button
@@ -642,26 +719,39 @@ onMounted(() => {
 
               <!-- Compact Comments List -->
               <div v-if="post.comments.length > 0" class="space-y-1">
-                <button
+                <div
                   v-for="cmt in post.comments"
                   :key="cmt.id"
-                  type="button"
-                  class="block w-full rounded-md px-1 py-0.5 text-left text-[12px] leading-relaxed transition-colors hover:bg-theme-tint/60"
-                  @click="
-                    openCommentBox(post.id, {
-                      type: cmt.authorType,
-                      id: cmt.authorId,
-                      name: cmt.authorName,
-                    })
-                  "
+                  class="flex items-start justify-between gap-1.5 rounded-md px-1 py-0.5 text-[12px] leading-relaxed transition-colors hover:bg-theme-tint/60"
                 >
-                  <span class="font-semibold text-[#3C5C78]">{{ cmt.authorName }}</span>
-                  <template v-if="cmt.replyToName">
-                    <span class="text-theme-ink-muted"> 回复 </span>
-                    <span class="font-semibold text-[#3C5C78]">{{ cmt.replyToName }}</span>
-                  </template>
-                  <span class="text-theme-ink">：{{ cmt.content }}</span>
-                </button>
+                  <button
+                    type="button"
+                    class="min-w-0 flex-1 text-left"
+                    @click="
+                      openCommentBox(post.id, {
+                        type: cmt.authorType,
+                        id: cmt.authorId,
+                        name: cmt.authorName,
+                      })
+                    "
+                  >
+                    <span class="font-semibold text-[#3C5C78]">{{ cmt.authorName }}</span>
+                    <template v-if="cmt.replyToName">
+                      <span class="text-theme-ink-muted"> 回复 </span>
+                      <span class="font-semibold text-[#3C5C78]">{{ cmt.replyToName }}</span>
+                    </template>
+                    <span class="text-theme-ink">：{{ cmt.content }}</span>
+                  </button>
+                  <button
+                    v-if="isManageMode || cmt.authorType === 'user'"
+                    type="button"
+                    aria-label="删除评论"
+                    class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded text-theme-ink-muted/80 hover:bg-[#FAF0EE] hover:text-[#A44A42]"
+                    @click.stop="handleDeleteComment(post.id, cmt.id)"
+                  >
+                    <X :size="11" />
+                  </button>
+                </div>
               </div>
             </div>
           </div>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Home, Trees, Gamepad2 } from 'lucide-vue-next';
+import { Home, Heart, Gamepad2 } from 'lucide-vue-next';
 import type { BottomNavItem, BottomTabId } from '../types/navigation';
 
 const props = defineProps<{
@@ -13,7 +13,7 @@ const emit = defineEmits<{
 
 const navItems: BottomNavItem[] = [
   { id: 'home', label: '我的手机' },
-  { id: 'island', label: '我的小岛' },
+  { id: 'island', label: '他的陪伴' },
   { id: 'simulator', label: '模拟器' },
 ];
 
@@ -57,7 +57,7 @@ function handleSelectTab(tabId: BottomTabId) {
       @click="isExpanded = true"
     >
       <Home v-if="activeTab === 'home'" :size="20" :stroke-width="2" />
-      <Trees v-else-if="activeTab === 'island'" :size="20" :stroke-width="2" />
+      <Heart v-else-if="activeTab === 'island'" :size="20" :stroke-width="2" />
       <Gamepad2 v-else :size="20" :stroke-width="2" />
     </button>
 
@@ -87,7 +87,7 @@ function handleSelectTab(tabId: BottomTabId) {
             :stroke-width="activeTab === item.id ? 2.2 : 1.8"
             class="shrink-0 transition-transform duration-150 group-hover:-translate-y-0.5"
           />
-          <Trees
+          <Heart
             v-else-if="item.id === 'island'"
             :size="19"
             :stroke-width="activeTab === item.id ? 2.2 : 1.8"

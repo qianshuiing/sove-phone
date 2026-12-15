@@ -51,6 +51,17 @@ import type {
   MomentsLike,
   MomentsComment,
   MomentsActivityMeta,
+  CompanionBlindboxDaily,
+  CompanionCharacterBundle,
+  CompanionCozyRoom,
+  CompanionDateSession,
+  CompanionDiaryEntry,
+  CompanionHighlightItem,
+  CompanionKeepsakeItem,
+  CompanionObservationState,
+  CompanionPolaroidStub,
+  CompanionScriptRun,
+  CompanionStateStore,
 } from '../types/models';
 import type { HomeAppId } from '../types/navigation';
 import {
@@ -160,6 +171,8 @@ const STORAGE_KEYS = {
   characterRelations: 'mini_phone_character_relations_v1',
   momentsPosts: 'mini_phone_moments_posts_v1',
   momentsActivityMeta: 'mini_phone_moments_meta_v1',
+  proactiveMeta: 'mini_phone_proactive_meta_v1',
+  companionState: 'mini_phone_companion_state_v1',
 } as const;
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -924,6 +937,16 @@ const globalMask = computed<UserMask | null>(
   () => userMasks.value.find((m) => m.isGlobal) ?? null
 );
 
+export const PROACTIVE_ALLOWED_INTERVAL_MINUTES = [120, 360, 1440] as const;
+
+export function normalizeProactiveIntervalMinutes(raw?: number): number {
+  if (raw === 120 || raw === 360 || raw === 1440) return raw;
+  if (typeof raw !== 'number' || !Number.isFinite(raw)) return 120;
+  if (raw <= 240) return 120;
+  if (raw <= 900) return 360;
+  return 1440;
+}
+
 const DEFAULT_TAVERN_SETTINGS: TavernEngineSettings = {
   prefixCacheOptimization: true,
   antiBlankRetries: 1,
@@ -931,6 +954,9 @@ const DEFAULT_TAVERN_SETTINGS: TavernEngineSettings = {
   showQuickReplyBar: true,
   translateTargetLang: '简体中文',
   chatManualTriggerMode: true,
+  proactiveChatEnabled: true,
+  proactiveChatIntervalMinutes: 120,
+  proactiveChatMaxConsecutive: 1,
 };
 
 const DEFAULT_STARTER_REGEX_RULES: GlobalRegexRule[] = [
@@ -1033,10 +1059,53 @@ const tokenUsageLogs = ref<TokenUsageRecord[]>(
   readStorage<TokenUsageRecord[]>(STORAGE_KEYS.tokenUsageLogs, [])
 );
 
+const rawInitialTavernSettings = readStorage<Partial<TavernEngineSettings>>(
+  STORAGE_KEYS.tavernSettings,
+  {}
+);
 const tavernSettings = ref<TavernEngineSettings>({
   ...DEFAULT_TAVERN_SETTINGS,
-  ...readStorage<Partial<TavernEngineSettings>>(STORAGE_KEYS.tavernSettings, {}),
+  ...rawInitialTavernSettings,
+  proactiveChatIntervalMinutes: normalizeProactiveIntervalMinutes(
+    rawInitialTavernSettings.proactiveChatIntervalMinutes
+  ),
 });
+
+interface PersistedProactiveMeta {
+  lastChatActivityRealAtByChar?: Record<string, number>;
+  proactiveConsecutiveByChar?: Record<string, number>;
+  lastProactiveGlobalAt?: number;
+}
+
+const initialProactiveMeta = readStorage<PersistedProactiveMeta>(
+  STORAGE_KEYS.proactiveMeta,
+  {}
+);
+
+// Proactive chat runtime state (timestamps persisted so 2H/6H/24H intervals survive reloads)
+const activeSingleChatRoomId = ref<string | null>(null);
+const pendingOpenSingleChatId = ref<string | null>(null);
+const pendingSingleChatPrefill = ref<Record<string, string>>({});
+const proactiveUnreadByChar = ref<Record<string, number>>({});
+const lastChatActivityRealAtByChar = ref<Record<string, number>>(
+  initialProactiveMeta.lastChatActivityRealAtByChar &&
+    typeof initialProactiveMeta.lastChatActivityRealAtByChar === 'object'
+    ? initialProactiveMeta.lastChatActivityRealAtByChar
+    : {}
+);
+const proactiveConsecutiveByChar = ref<Record<string, number>>(
+  initialProactiveMeta.proactiveConsecutiveByChar &&
+    typeof initialProactiveMeta.proactiveConsecutiveByChar === 'object'
+    ? initialProactiveMeta.proactiveConsecutiveByChar
+    : {}
+);
+const lastProactiveGlobalAt = ref<number>(
+  typeof initialProactiveMeta.lastProactiveGlobalAt === 'number' &&
+    Number.isFinite(initialProactiveMeta.lastProactiveGlobalAt)
+    ? initialProactiveMeta.lastProactiveGlobalAt
+    : 0
+);
+const isChatAiBusy = ref<boolean>(false);
 
 const toolboxApps = ref<ToolboxApp[]>(
   (() => {
@@ -1169,6 +1238,55 @@ const momentsActivityMeta = ref<MomentsActivityMeta>(
   })
 );
 
+function createEmptyCompanionBundle(): CompanionCharacterBundle {
+  return {
+    observation: undefined,
+    cozyRoom: null,
+    activeDate: null,
+    polaroids: [],
+    diaries: [],
+    highlights: [],
+    keepsakes: [],
+    activeScript: null,
+    scriptHistory: [],
+    blindbox: null,
+  };
+}
+
+function normalizeCompanionState(raw: Partial<CompanionStateStore> | null | undefined): CompanionStateStore {
+  const byChar: Record<string, CompanionCharacterBundle> = {};
+  if (raw?.byChar && typeof raw.byChar === 'object') {
+    for (const [charId, b] of Object.entries(raw.byChar)) {
+      if (!b || typeof b !== 'object') continue;
+      byChar[charId] = {
+        observation: b.observation,
+        cozyRoom: b.cozyRoom ?? null,
+        activeDate: b.activeDate ?? null,
+        polaroids: Array.isArray(b.polaroids) ? b.polaroids : [],
+        diaries: Array.isArray(b.diaries) ? b.diaries : [],
+        highlights: Array.isArray(b.highlights) ? b.highlights : [],
+        keepsakes: Array.isArray(b.keepsakes) ? b.keepsakes : [],
+        activeScript: b.activeScript ?? null,
+        scriptHistory: Array.isArray(b.scriptHistory) ? b.scriptHistory : [],
+        blindbox: b.blindbox ?? null,
+      };
+    }
+  }
+  return {
+    selectedCharacterId:
+      typeof raw?.selectedCharacterId === 'string' && raw.selectedCharacterId
+        ? raw.selectedCharacterId
+        : null,
+    byChar,
+  };
+}
+
+const companionState = ref<CompanionStateStore>(
+  normalizeCompanionState(
+    readStorage<Partial<CompanionStateStore> | null>(STORAGE_KEYS.companionState, null)
+  )
+);
+
 const DEFAULT_STORY_ROOM_SETTINGS: StoryRoomSettings = {
   statusBarProtocolEnabled: false,
   dialogueHighlightEnabled: true,
@@ -1225,6 +1343,17 @@ watch(globalRegexRules, (val) => writeStorage(STORAGE_KEYS.globalRegexRules, val
 watch(quickReplySets, (val) => writeStorage(STORAGE_KEYS.quickReplySets, val), { deep: true });
 watch(tokenUsageLogs, (val) => writeStorage(STORAGE_KEYS.tokenUsageLogs, val), { deep: true });
 watch(tavernSettings, (val) => writeStorage(STORAGE_KEYS.tavernSettings, val), { deep: true });
+watch(
+  [lastChatActivityRealAtByChar, proactiveConsecutiveByChar, lastProactiveGlobalAt],
+  ([activityMap, consecutiveMap, lastGlobal]) => {
+    writeStorage(STORAGE_KEYS.proactiveMeta, {
+      lastChatActivityRealAtByChar: activityMap,
+      proactiveConsecutiveByChar: consecutiveMap,
+      lastProactiveGlobalAt: lastGlobal,
+    });
+  },
+  { deep: true }
+);
 watch(toolboxApps, (val) => writeStorage(STORAGE_KEYS.toolboxApps, val), { deep: true });
 watch(toolboxAppData, (val) => writeStorage(STORAGE_KEYS.toolboxAppData, val), { deep: true });
 watch(zcodeProjects, (val) => writeStorage(STORAGE_KEYS.zcodeProjects, val), { deep: true });
@@ -1265,6 +1394,9 @@ watch(characterRelations, (val) => writeStorage(STORAGE_KEYS.characterRelations,
 });
 watch(momentsPosts, (val) => writeStorage(STORAGE_KEYS.momentsPosts, val), { deep: true });
 watch(momentsActivityMeta, (val) => writeStorage(STORAGE_KEYS.momentsActivityMeta, val), {
+  deep: true,
+});
+watch(companionState, (val) => writeStorage(STORAGE_KEYS.companionState, val), {
   deep: true,
 });
 bootInitDone = true;
@@ -1605,7 +1737,40 @@ export async function hydrateAppStoreFromIdb(options?: { forceReload?: boolean }
     if (canApply(STORAGE_KEYS.tavernSettings)) {
       const parsed = parseJsonSafe<Partial<TavernEngineSettings>>(entries[STORAGE_KEYS.tavernSettings]);
       if (parsed && typeof parsed === 'object') {
-        tavernSettings.value = { ...DEFAULT_TAVERN_SETTINGS, ...parsed };
+        tavernSettings.value = {
+          ...DEFAULT_TAVERN_SETTINGS,
+          ...parsed,
+          proactiveChatIntervalMinutes: normalizeProactiveIntervalMinutes(
+            parsed.proactiveChatIntervalMinutes
+          ),
+        };
+      }
+    }
+    if (canApply(STORAGE_KEYS.proactiveMeta)) {
+      const parsed = parseJsonSafe<PersistedProactiveMeta>(entries[STORAGE_KEYS.proactiveMeta]);
+      if (parsed && typeof parsed === 'object') {
+        if (
+          parsed.lastChatActivityRealAtByChar &&
+          typeof parsed.lastChatActivityRealAtByChar === 'object'
+        ) {
+          lastChatActivityRealAtByChar.value = parsed.lastChatActivityRealAtByChar;
+        }
+        if (
+          parsed.proactiveConsecutiveByChar &&
+          typeof parsed.proactiveConsecutiveByChar === 'object'
+        ) {
+          proactiveConsecutiveByChar.value = parsed.proactiveConsecutiveByChar;
+        }
+        if (
+          typeof parsed.lastProactiveGlobalAt === 'number' &&
+          Number.isFinite(parsed.lastProactiveGlobalAt)
+        ) {
+          lastProactiveGlobalAt.value = parsed.lastProactiveGlobalAt;
+        }
+      } else if (forceReload) {
+        lastChatActivityRealAtByChar.value = {};
+        proactiveConsecutiveByChar.value = {};
+        lastProactiveGlobalAt.value = 0;
       }
     }
     if (canApply(STORAGE_KEYS.toolboxApps)) {
@@ -1702,6 +1867,16 @@ export async function hydrateAppStoreFromIdb(options?: { forceReload?: boolean }
     if (canApply(STORAGE_KEYS.momentsActivityMeta)) {
       const parsed = parseJsonSafe<MomentsActivityMeta>(entries[STORAGE_KEYS.momentsActivityMeta]);
       if (parsed && typeof parsed === 'object') momentsActivityMeta.value = parsed;
+    }
+    if (canApply(STORAGE_KEYS.companionState)) {
+      const parsed = parseJsonSafe<Partial<CompanionStateStore> | null>(
+        entries[STORAGE_KEYS.companionState]
+      );
+      if (parsed && typeof parsed === 'object') {
+        companionState.value = normalizeCompanionState(parsed);
+      } else if (forceReload) {
+        companionState.value = normalizeCompanionState(null);
+      }
     }
 
     await nextTick();
@@ -2291,12 +2466,88 @@ export function useAppStore() {
       ...singleChats.value,
       [characterId]: [...existing, msg],
     };
+    lastChatActivityRealAtByChar.value = {
+      ...lastChatActivityRealAtByChar.value,
+      [characterId]: Date.now(),
+    };
+    if (input.senderRole === 'user') {
+      proactiveConsecutiveByChar.value = {
+        ...proactiveConsecutiveByChar.value,
+        [characterId]: 0,
+      };
+      if (proactiveUnreadByChar.value[characterId]) {
+        const nextUnread = { ...proactiveUnreadByChar.value };
+        delete nextUnread[characterId];
+        proactiveUnreadByChar.value = nextUnread;
+      }
+    }
     const boostText = input.transferNote || input.stickerName || input.content;
     if (boostText) {
       boostMatchingMemoriesForCharacter(characterId, boostText);
     }
     void summarizeSingleChatForCharacter(characterId, { force: false });
     return msg;
+  }
+
+  function setActiveSingleChatRoomId(characterId: string | null) {
+    activeSingleChatRoomId.value = characterId;
+    if (characterId && proactiveUnreadByChar.value[characterId]) {
+      const next = { ...proactiveUnreadByChar.value };
+      delete next[characterId];
+      proactiveUnreadByChar.value = next;
+    }
+  }
+
+  function requestOpenSingleChat(characterId: string, prefillText?: string) {
+    if (typeof prefillText === 'string' && prefillText.trim()) {
+      pendingSingleChatPrefill.value = {
+        ...pendingSingleChatPrefill.value,
+        [characterId]: prefillText.trim(),
+      };
+    }
+    pendingOpenSingleChatId.value = characterId;
+  }
+
+  function consumePendingOpenSingleChat(): string | null {
+    const next = pendingOpenSingleChatId.value;
+    pendingOpenSingleChatId.value = null;
+    return next;
+  }
+
+  function consumePendingSingleChatPrefill(characterId: string): string {
+    const text = pendingSingleChatPrefill.value[characterId] ?? '';
+    if (text) {
+      const next = { ...pendingSingleChatPrefill.value };
+      delete next[characterId];
+      pendingSingleChatPrefill.value = next;
+    }
+    return text;
+  }
+
+  function recordProactiveDelivery(characterId: string, options?: { markUnread?: boolean }) {
+    const now = Date.now();
+    lastProactiveGlobalAt.value = now;
+    lastChatActivityRealAtByChar.value = {
+      ...lastChatActivityRealAtByChar.value,
+      [characterId]: now,
+    };
+    proactiveConsecutiveByChar.value = {
+      ...proactiveConsecutiveByChar.value,
+      [characterId]: (proactiveConsecutiveByChar.value[characterId] ?? 0) + 1,
+    };
+    if (options?.markUnread) {
+      proactiveUnreadByChar.value = {
+        ...proactiveUnreadByChar.value,
+        [characterId]: (proactiveUnreadByChar.value[characterId] ?? 0) + 1,
+      };
+    }
+  }
+
+  function clearProactiveUnread(characterId: string) {
+    if (!proactiveUnreadByChar.value[characterId]) return;
+    const next = { ...proactiveUnreadByChar.value };
+    delete next[characterId];
+    proactiveUnreadByChar.value = next;
   }
 
   function appendSingleMessage(characterId: string, content: string) {
@@ -3422,6 +3673,14 @@ export function useAppStore() {
   }
 
   function updateTavernSettings(patch: Partial<TavernEngineSettings>) {
+    const nextInterval =
+      patch.proactiveChatIntervalMinutes ??
+      tavernSettings.value.proactiveChatIntervalMinutes ??
+      120;
+    const nextMaxConsecutive =
+      patch.proactiveChatMaxConsecutive ??
+      tavernSettings.value.proactiveChatMaxConsecutive ??
+      1;
     tavernSettings.value = {
       ...tavernSettings.value,
       ...patch,
@@ -3429,6 +3688,8 @@ export function useAppStore() {
         0,
         Math.min(3, patch.antiBlankRetries ?? tavernSettings.value.antiBlankRetries)
       ),
+      proactiveChatIntervalMinutes: normalizeProactiveIntervalMinutes(nextInterval),
+      proactiveChatMaxConsecutive: Math.max(1, Math.min(5, nextMaxConsecutive)),
     };
   }
 
@@ -5019,11 +5280,278 @@ export function useAppStore() {
     momentsPosts.value = momentsPosts.value.filter((p) => p.id !== postId);
   }
 
+  function deleteMomentsComment(postId: string, commentId: string) {
+    momentsPosts.value = momentsPosts.value.map((p) =>
+      p.id === postId
+        ? { ...p, comments: p.comments.filter((c) => c.id !== commentId) }
+        : p
+    );
+  }
+
+  function clearAllMomentsPosts() {
+    momentsPosts.value = [];
+  }
+
   function updateMomentsActivityMeta(patch: Partial<MomentsActivityMeta>) {
     momentsActivityMeta.value = {
       ...momentsActivityMeta.value,
       ...patch,
     };
+  }
+
+  // ==========================================
+  // 「他的陪伴」卡片式空间状态管理与记忆联动
+  // ==========================================
+
+  function getCompanionBundle(characterId: string): CompanionCharacterBundle {
+    return companionState.value.byChar[characterId] ?? createEmptyCompanionBundle();
+  }
+
+  function patchCompanionBundle(
+    characterId: string,
+    updater: (prev: CompanionCharacterBundle) => CompanionCharacterBundle
+  ) {
+    const prev = getCompanionBundle(characterId);
+    const nextBundle = updater(prev);
+    companionState.value = {
+      ...companionState.value,
+      byChar: {
+        ...companionState.value.byChar,
+        [characterId]: nextBundle,
+      },
+    };
+  }
+
+  function setCompanionSelectedCharacterId(characterId: string | null) {
+    companionState.value = {
+      ...companionState.value,
+      selectedCharacterId: characterId,
+    };
+  }
+
+  function updateCompanionObservation(
+    characterId: string,
+    observation: CompanionObservationState
+  ) {
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      observation,
+    }));
+  }
+
+  function updateCompanionCozyRoom(
+    characterId: string,
+    cozyRoom: CompanionCozyRoom | null
+  ) {
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      cozyRoom,
+    }));
+  }
+
+  function markCompanionDraftFollowedUp(characterId: string, draftId: string) {
+    patchCompanionBundle(characterId, (prev) => {
+      if (!prev.observation) return prev;
+      return {
+        ...prev,
+        observation: {
+          ...prev.observation,
+          deletedDrafts: prev.observation.deletedDrafts.map((d) =>
+            d.id === draftId ? { ...d, followedUp: true } : d
+          ),
+        },
+      };
+    });
+  }
+
+  function setCompanionActiveDate(
+    characterId: string,
+    session: CompanionDateSession | null
+  ) {
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      activeDate: session,
+    }));
+  }
+
+  function addCompanionPolaroid(characterId: string, stub: CompanionPolaroidStub) {
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      polaroids: [stub, ...prev.polaroids].slice(0, 60),
+    }));
+  }
+
+  function archiveCompanionPolaroidToMemory(
+    characterId: string,
+    stub: CompanionPolaroidStub
+  ) {
+    const char = characters.value.find((c) => c.id === characterId);
+    if (!char) return;
+    const archive = ensureActiveArchive(characterId);
+    const now = Date.now();
+    const stmId = createId('stm_date');
+    const summary = `一起去了「${stub.spotName}」（${stub.dateLabel} · ${stub.weatherLabel}）：${stub.summary}。TA 说：“${stub.quote}”`;
+    const stm: ShortTermMemory = {
+      id: stmId,
+      archiveId: archive.id,
+      characterId,
+      sourceType: 'island',
+      sourceChatId: `companion_date_${characterId}`,
+      sourceChatTitle: `他的陪伴 · ${stub.spotName}`,
+      summary,
+      messageCount: 1,
+      rawBindingId: `date_${stub.id}`,
+      createdAt: now,
+    };
+    const nextIdx: IndexedMemory = {
+      id: createId('idx_date'),
+      archiveId: archive.id,
+      characterId,
+      source: 'chat',
+      themeTitle: `${stub.spotName}约会纪念`,
+      summary,
+      keywords: [stub.spotName, '约会', stub.weatherLabel],
+      valence: 0.85,
+      arousal: 0.68,
+      emotionLabel: '心动纪念',
+      weight: 0.84,
+      decayRate: 0.02,
+      recallCount: 1,
+      lastRecalledAt: now,
+      shortTermIds: [stmId],
+      rawBindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    saveArchive({
+      ...archive,
+      shortTermMemories: [stm, ...archive.shortTermMemories],
+      indexedMemories: [nextIdx, ...archive.indexedMemories],
+    });
+    addMuseumExhibit({
+      characterId: char.id,
+      characterName: char.name,
+      category: 'date',
+      title: `${stub.spotName} · ${stub.ticketNo}`,
+      description: summary,
+      locationLabel: stub.spotName,
+      kaomoji: '♡',
+    });
+  }
+
+  function addCompanionDiary(characterId: string, diary: CompanionDiaryEntry) {
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      diaries: [diary, ...prev.diaries].slice(0, 60),
+    }));
+  }
+
+  function addCompanionHighlight(characterId: string, item: CompanionHighlightItem) {
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      highlights: [item, ...prev.highlights].slice(0, 80),
+    }));
+  }
+
+  function addCompanionKeepsake(characterId: string, item: CompanionKeepsakeItem) {
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      keepsakes: [item, ...prev.keepsakes].slice(0, 60),
+    }));
+  }
+
+  function setCompanionActiveScript(
+    characterId: string,
+    run: CompanionScriptRun | null
+  ) {
+    patchCompanionBundle(characterId, (prev) => {
+      let nextHistory = prev.scriptHistory;
+      if (run && run.status === 'ended') {
+        const exists = prev.scriptHistory.some((r) => r.id === run.id);
+        nextHistory = exists
+          ? prev.scriptHistory.map((r) => (r.id === run.id ? run : r))
+          : [run, ...prev.scriptHistory].slice(0, 30);
+      }
+      return {
+        ...prev,
+        activeScript: run,
+        scriptHistory: nextHistory,
+      };
+    });
+  }
+
+  function archiveCompanionScriptEnding(characterId: string, runId: string): boolean {
+    const char = characters.value.find((c) => c.id === characterId);
+    if (!char) return false;
+    const bundle = getCompanionBundle(characterId);
+    const target =
+      (bundle.activeScript?.id === runId ? bundle.activeScript : undefined) ??
+      bundle.scriptHistory.find((r) => r.id === runId);
+    if (!target || target.archivedToMemory) return false;
+
+    const archive = ensureActiveArchive(characterId);
+    const now = Date.now();
+    const stmId = createId('stm_script');
+    const summaryText = `共同经历了「${target.themeTitle}」剧本局（结局：${target.endingTitle || '未完待续'}）：${target.endingSummary || target.synopsis}`;
+    const stm: ShortTermMemory = {
+      id: stmId,
+      archiveId: archive.id,
+      characterId,
+      sourceType: 'island',
+      sourceChatId: `companion_script_${target.id}`,
+      sourceChatTitle: `突发剧本局 · ${target.themeTitle}`,
+      summary: summaryText,
+      messageCount: target.turns.length,
+      rawBindingId: `script_${target.id}`,
+      createdAt: now,
+    };
+    const nextIdx: IndexedMemory = {
+      id: createId('idx_script'),
+      archiveId: archive.id,
+      characterId,
+      source: 'chat',
+      themeTitle: `剧本回忆：${target.themeTitle}`,
+      summary: summaryText,
+      keywords: [target.themeTitle, '剧本', target.endingTitle || '陪伴'].filter(Boolean),
+      valence: 0.82,
+      arousal: 0.74,
+      emotionLabel: '共同冒险',
+      weight: 0.86,
+      decayRate: 0.02,
+      recallCount: 1,
+      lastRecalledAt: now,
+      shortTermIds: [stmId],
+      rawBindings: [],
+      createdAt: now,
+      updatedAt: now,
+    };
+    saveArchive({
+      ...archive,
+      shortTermMemories: [stm, ...archive.shortTermMemories],
+      indexedMemories: [nextIdx, ...archive.indexedMemories],
+    });
+
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      activeScript:
+        prev.activeScript?.id === runId
+          ? { ...prev.activeScript, archivedToMemory: true }
+          : prev.activeScript,
+      scriptHistory: prev.scriptHistory.map((r) =>
+        r.id === runId ? { ...r, archivedToMemory: true } : r
+      ),
+    }));
+    return true;
+  }
+
+  function setCompanionBlindbox(
+    characterId: string,
+    blindbox: CompanionBlindboxDaily | null
+  ) {
+    patchCompanionBundle(characterId, (prev) => ({
+      ...prev,
+      blindbox,
+    }));
   }
 
   async function exportFullDeviceBackup(): Promise<{
@@ -5372,10 +5900,40 @@ export function useAppStore() {
     toggleMomentsLike,
     addMomentsComment,
     deleteMomentsPost,
+    deleteMomentsComment,
+    clearAllMomentsPosts,
     updateMomentsActivityMeta,
     recordMomentsInteractionToMemory,
     storyRoomSettingsByChar,
     getStoryRoomSettings,
     updateStoryRoomSettings,
+    activeSingleChatRoomId,
+    pendingOpenSingleChatId,
+    proactiveUnreadByChar,
+    lastChatActivityRealAtByChar,
+    proactiveConsecutiveByChar,
+    lastProactiveGlobalAt,
+    isChatAiBusy,
+    setActiveSingleChatRoomId,
+    requestOpenSingleChat,
+    consumePendingOpenSingleChat,
+    consumePendingSingleChatPrefill,
+    recordProactiveDelivery,
+    clearProactiveUnread,
+    companionState,
+    getCompanionBundle,
+    setCompanionSelectedCharacterId,
+    updateCompanionObservation,
+    updateCompanionCozyRoom,
+    markCompanionDraftFollowedUp,
+    setCompanionActiveDate,
+    addCompanionPolaroid,
+    archiveCompanionPolaroidToMemory,
+    addCompanionDiary,
+    addCompanionHighlight,
+    addCompanionKeepsake,
+    setCompanionActiveScript,
+    archiveCompanionScriptEnding,
+    setCompanionBlindbox,
   };
 }

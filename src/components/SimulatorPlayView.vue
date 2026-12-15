@@ -60,6 +60,7 @@ import {
   syncBranchInventoryWithWorld,
 } from '../utils/simulatorEngine';
 import SimulatorTurnContent from './SimulatorTurnContent.vue';
+import type { InteractiveBridgeCommand } from '../utils/interactiveSandboxEngine';
 
 export type { SimulatorSaveBranch, SimulatorTurnItem };
 
@@ -622,6 +623,30 @@ async function handleSendInput(overrideText?: string) {
   scrollToBottom();
 
   await runAiGenerationForBranch();
+}
+
+function handleBridgeCommand(cmd: InteractiveBridgeCommand, closeSidebar = false) {
+  if (closeSidebar && (cmd.kind === 'send' || cmd.kind === 'option' || cmd.kind === 'trigger')) {
+    showSidebarDrawer.value = false;
+  }
+  if (cmd.kind === 'send' || cmd.kind === 'option') {
+    if (cmd.text) void handleSendInput(cmd.text);
+    return;
+  }
+  if (cmd.kind === 'fill') {
+    if (cmd.text) draftInput.value = cmd.text;
+    return;
+  }
+  if (cmd.kind === 'trigger') {
+    if (!isGenerating.value) void runAiGenerationForBranch();
+    return;
+  }
+  if (cmd.kind === 'toast' && cmd.text) {
+    menuFeedback.value = cmd.text;
+    window.setTimeout(() => {
+      if (menuFeedback.value === cmd.text) menuFeedback.value = '';
+    }, 2600);
+  }
 }
 
 async function handleRegenerateLast() {
@@ -1370,7 +1395,9 @@ function openApiSettingsMenu() {
           :raw-text="slotHtml"
           :scope-id="`sim_slot_top_${sIdx}`"
           :is-light-backdrop="isLightBackdrop"
-          @select-option="handleSendInput($event)"
+          :char-name="world.characters[0]?.name || world.name || '角色'"
+          :user-name="selectedMaskItem?.name?.trim() || '我'"
+          @bridge-command="handleBridgeCommand"
         />
       </div>
 
@@ -1512,7 +1539,9 @@ function openApiSettingsMenu() {
             :raw-text="formatTurnRawText(turn, (activeBranch?.turns.length ?? 1) - 1 - tIdx)"
             :scope-id="`sim_turn_${turn.id}`"
             :is-light-backdrop="isLightBackdrop"
-            @select-option="handleSendInput($event)"
+            :char-name="world.characters[0]?.name || world.name || '角色'"
+            :user-name="selectedMaskItem?.name?.trim() || '我'"
+            @bridge-command="handleBridgeCommand"
           />
 
           <!-- Turn Inventory Changes -->
@@ -1667,7 +1696,9 @@ function openApiSettingsMenu() {
           :raw-text="slotHtml"
           :scope-id="`sim_slot_bot_${bIdx}`"
           :is-light-backdrop="isLightBackdrop"
-          @select-option="handleSendInput($event)"
+          :char-name="world.characters[0]?.name || world.name || '角色'"
+          :user-name="selectedMaskItem?.name?.trim() || '我'"
+          @bridge-command="handleBridgeCommand"
         />
       </div>
 
@@ -1860,7 +1891,9 @@ function openApiSettingsMenu() {
               :raw-text="activeBranch.sidebarHtml"
               scope-id="sim_slot_sidebar"
               :is-light-backdrop="true"
-              @select-option="showSidebarDrawer = false; handleSendInput($event)"
+              :char-name="world.characters[0]?.name || world.name || '角色'"
+              :user-name="selectedMaskItem?.name?.trim() || '我'"
+              @bridge-command="handleBridgeCommand($event, true)"
             />
           </div>
 

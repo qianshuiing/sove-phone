@@ -1,17 +1,27 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import type { StoryUiThemeId } from '../types/models';
+import {
+  parseRichContentForDisplay,
+  resolveInteractiveBridgeCommand,
+  type InteractiveBridgeCommand,
+} from '../utils/interactiveSandboxEngine';
 import { stripStatusBarBlocks } from '../utils/mufyStatusEngine';
 import {
   buildScopedStoryStyles,
-  parseMixedStoryContent,
+  sanitizeAndScopeCss,
+  type StoryThemePalette,
 } from '../utils/storyHtmlRenderer';
+import InteractiveHtmlSandbox from './InteractiveHtmlSandbox.vue';
 
 const props = withDefaults(
   defineProps<{
     rawContent: string;
     scopeId: string;
     themeId: StoryUiThemeId;
+    customPalette?: Partial<StoryThemePalette>;
+    charName?: string;
+    userName?: string;
     renderVersion?: number;
     hideStatusBar?: boolean;
     dialogueHighlight?: boolean;
@@ -19,6 +29,9 @@ const props = withDefaults(
     italicsColor?: string;
   }>(),
   {
+    customPalette: undefined,
+    charName: 'TA',
+    userName: '我',
     renderVersion: 0,
     hideStatusBar: true,
     dialogueHighlight: true,
@@ -29,6 +42,7 @@ const props = withDefaults(
 
 const emit = defineEmits<{
   (e: 'select-option', optionText: string): void;
+  (e: 'bridge-command', cmd: InteractiveBridgeCommand): void;
 }>();
 
 interface ProseToken {
@@ -111,7 +125,7 @@ const effectiveContent = computed(() => {
 
 const parsed = computed(() => {
   void props.renderVersion;
-  return parseMixedStoryContent(effectiveContent.value, props.scopeId);
+  return parseRichContentForDisplay(effectiveContent.value, props.scopeId);
 });
 
 const scopedStyleSheet = computed(() =>
@@ -119,19 +133,59 @@ const scopedStyleSheet = computed(() =>
     props.scopeId,
     props.themeId,
     parsed.value.scopedStyles
+      .map((css) => sanitizeAndScopeCss(css, props.scopeId))
+      .filter(Boolean)
   )
 );
+
+function dispatchCommand(cmd: InteractiveBridgeCommand) {
+  emit('bridge-command', cmd);
+  if ((cmd.kind === 'option' || cmd.kind === 'send') && cmd.text) {
+    emit('select-option', cmd.text);
+  }
+}
+
+function handleSandboxCommand(cmd: InteractiveBridgeCommand) {
+  dispatchCommand(cmd);
+}
 
 function handleContainerClick(event: MouseEvent) {
   const target = event.target as HTMLElement | null;
   if (!target) return;
 
-  // 1. Controlled Story Option Trigger
+  // 1. Declarative command bridge attributes (data-send / data-fill / data-command)
+  const cmdEl = target.closest<HTMLElement>(
+    '[data-send], [data-say], [data-message], [data-prompt], [data-fill], [data-input], [data-command], [data-slash]'
+  );
+  if (cmdEl) {
+    event.preventDefault();
+    event.stopPropagation();
+    const rawSlash = cmdEl.getAttribute('data-command') ?? cmdEl.getAttribute('data-slash');
+    const rawFill = cmdEl.getAttribute('data-fill') ?? cmdEl.getAttribute('data-input');
+    const rawSend =
+      cmdEl.getAttribute('data-send') ??
+      cmdEl.getAttribute('data-say') ??
+      cmdEl.getAttribute('data-message') ??
+      cmdEl.getAttribute('data-prompt');
+
+    const fallbackText = (cmdEl.textContent || '').replace(/\s+/g, ' ').trim();
+    const cmd =
+      rawSlash !== null
+        ? resolveInteractiveBridgeCommand({ action: 'slash', command: rawSlash || fallbackText })
+        : rawFill !== null
+          ? resolveInteractiveBridgeCommand({ action: 'fill', text: rawFill || fallbackText })
+          : resolveInteractiveBridgeCommand({ action: 'send', text: rawSend || fallbackText });
+    if (cmd) dispatchCommand(cmd);
+    return;
+  }
+
+  // 2. Controlled Story Option Trigger
   const optionEl = target.closest<HTMLElement>(
-    '[data-story-option], [data-option], [data-choice], .story-option, .choice-btn, .story-options button, .choices button, .story-options a, .choices a'
+    '[data-story-option], [data-option], [data-choice], .story-option, .choice-btn, .mufy-option, .option-btn, .story-options button, .choices button, .story-options a, .choices a'
   );
   if (optionEl) {
     event.preventDefault();
+    event.stopPropagation();
     const rawOption =
       optionEl.dataset.storyOption ||
       optionEl.dataset.option ||
@@ -140,22 +194,28 @@ function handleContainerClick(event: MouseEvent) {
       '';
     const cleanText = rawOption.replace(/\s+/g, ' ').trim();
     if (cleanText) {
-      emit('select-option', cleanText);
+      dispatchCommand({ kind: 'option', text: cleanText });
     }
     return;
   }
 
-  // 2. Prevent accidental navigation inside iframe on arbitrary <a> tags
+  // 3. Prevent accidental navigation on arbitrary <a> tags
   const linkEl = target.closest<HTMLAnchorElement>('a');
   if (linkEl) {
     event.preventDefault();
   }
 
-  // 3. Controlled Collapse / Expand for letters, notes, diaries, status panels
+  // 4. Controlled Collapse / Expand for letters, notes, diaries, status panels
+  const summaryEl = target.closest<HTMLElement>('summary');
+  if (summaryEl) {
+    event.stopPropagation();
+  }
+
   const toggleTrigger = target.closest<HTMLElement>(
     '[data-toggle], .collapsible-header, .letter-header, .diary-header, .note-header, .panel-header, .letter-title, .diary-title, .note-title'
   );
   if (toggleTrigger) {
+    event.stopPropagation();
     const card = toggleTrigger.closest<HTMLElement>(
       '.letter-card, .letter-box, .diary-card, .note-card, .memo-card, .status-panel, .collapsible, [data-collapsible]'
     );
@@ -219,6 +279,18 @@ function handleMediaError(event: Event) {
           </p>
         </template>
       </div>
+      <InteractiveHtmlSandbox
+        v-else-if="seg.type === 'sandbox'"
+        :raw-html="seg.rawHtml"
+        :shared-css="seg.sharedCss"
+        :scope-id="seg.id"
+        :theme-id="themeId"
+        :custom-palette="customPalette"
+        :char-name="charName"
+        :user-name="userName"
+        :render-version="renderVersion"
+        @command="handleSandboxCommand"
+      />
       <div
         v-else
         class="story-html-block"

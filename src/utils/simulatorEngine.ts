@@ -33,6 +33,7 @@ import {
   type StMacroContext,
 } from './sillyTavernEngine';
 import { sanitizeHtmlFragment } from './storyHtmlRenderer';
+import { containsInteractiveSandboxMarkup } from './interactiveSandboxEngine';
 import { getEffectiveNow } from './timeEngine';
 
 export const DEFAULT_SIMULATOR_MEMORY_RULES =
@@ -952,7 +953,9 @@ export function parseSimulatorAiOutput(rawReply: string): {
   const slotRe = /<SLOT:([a-zA-Z0-9_-]+)>([\s\S]*?)<\/SLOT:\1>/gi;
   clean = clean.replace(slotRe, (_, slotName: string, slotBody: string) => {
     const key = slotName.trim();
-    const safeSlotHtml = sanitizeHtmlFragment(stripStyleAndDangerTags(slotBody));
+    const safeSlotHtml = containsInteractiveSandboxMarkup(slotBody)
+      ? slotBody.trim()
+      : sanitizeHtmlFragment(stripStyleAndDangerTags(slotBody));
     if (safeSlotHtml) {
       slots[key] = slots[key] ? `${slots[key]}\n${safeSlotHtml}` : safeSlotHtml;
     }

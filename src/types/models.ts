@@ -632,6 +632,9 @@ export interface TavernEngineSettings {
   showQuickReplyBar: boolean;
   translateTargetLang: string;
   chatManualTriggerMode?: boolean;
+  proactiveChatEnabled?: boolean;
+  proactiveChatIntervalMinutes?: number;
+  proactiveChatMaxConsecutive?: number;
 }
 
 // ==========================================
@@ -1152,4 +1155,179 @@ export interface ShopGameState {
   reputation: number;
   totalServed: number;
 }
+
+// ==========================================
+// 「他的陪伴」卡片式伴侣空间数据类型
+// ==========================================
+
+export interface CompanionDeletedDraft {
+  id: string;
+  text: string;
+  deletedAtLabel: string;
+  reasonHint: string;
+  followedUp?: boolean;
+  createdAt: number;
+}
+
+export interface CompanionObservationState {
+  mood: string;
+  activity: string;
+  location: string;
+  innerMonologue: string;
+  memoNotes: string[];
+  deletedDrafts: CompanionDeletedDraft[];
+  listeningTitle: string;
+  listeningArtist?: string;
+  refreshedAt: number;
+}
+
+export interface CompanionDateTurn {
+  id: string;
+  sender: 'user' | 'character';
+  text: string;
+  choiceLabel?: string;
+  createdAt: number;
+}
+
+export interface CompanionDateSession {
+  id: string;
+  characterId: string;
+  spotId: string;
+  spotName: string;
+  weatherLabel: string;
+  openingScene: string;
+  turns: CompanionDateTurn[];
+  choices: string[];
+  ended: boolean;
+  createdAt: number;
+}
+
+export interface CompanionPolaroidStub {
+  id: string;
+  characterId: string;
+  characterName: string;
+  spotName: string;
+  dateLabel: string;
+  weatherLabel: string;
+  quote: string;
+  summary: string;
+  ticketNo: string;
+  createdAt: number;
+}
+
+export interface CompanionDiaryEntry {
+  id: string;
+  characterId: string;
+  title: string;
+  dateLabel: string;
+  moodLabel: string;
+  content: string;
+  secretWhisper: string;
+  createdAt: number;
+}
+
+export interface CompanionHighlightItem {
+  id: string;
+  characterId: string;
+  sourceLabel: string;
+  quote: string;
+  note: string;
+  createdAt: number;
+}
+
+export interface CompanionKeepsakeItem {
+  id: string;
+  characterId: string;
+  name: string;
+  originLabel: string;
+  story: string;
+  obtainedAt: number;
+}
+
+export interface CompanionScriptTurn {
+  id: string;
+  role: 'narrator' | 'character' | 'user';
+  text: string;
+  choiceLabel?: string;
+  createdAt: number;
+}
+
+export interface CompanionScriptRun {
+  id: string;
+  characterId: string;
+  themeId: string;
+  themeTitle: string;
+  synopsis: string;
+  round: number;
+  maxRounds: number;
+  tacitScore: number;
+  heartbeatScore: number;
+  suspenseScore: number;
+  turns: CompanionScriptTurn[];
+  currentChoices: string[];
+  status: 'playing' | 'ended';
+  endingTitle?: string;
+  endingSummary?: string;
+  archivedToMemory: boolean;
+  updatedAt: number;
+}
+
+export interface CompanionBlindboxDaily {
+  dateKey: string;
+  characterId: string;
+  dream?: {
+    title: string;
+    fragment: string;
+    symbol: string;
+  };
+  letter?: {
+    lines: string[];
+    postscript: string;
+  };
+  quiz?: {
+    question: string;
+    options: string[];
+    selectedIndex?: number;
+    characterAnswerIndex: number;
+    reaction: string;
+  };
+  radio?: {
+    stationName: string;
+    quote: string;
+    songTitle: string;
+    songArtist: string;
+    hostNote: string;
+    matchedTrackId?: string;
+  };
+  refreshedAt: number;
+}
+
+export interface CompanionCozyRoom {
+  imageUrl: string;
+  roomTitle: string;
+  roomStyleSummary: string;
+  promptUsed: string;
+  interiorDetails: string[];
+  customAtmosphere?: string;
+  updatedAt: number;
+}
+
+export interface CompanionCharacterBundle {
+  observation?: CompanionObservationState;
+  cozyRoom?: CompanionCozyRoom | null;
+  activeDate?: CompanionDateSession | null;
+  polaroids: CompanionPolaroidStub[];
+  diaries: CompanionDiaryEntry[];
+  highlights: CompanionHighlightItem[];
+  keepsakes: CompanionKeepsakeItem[];
+  activeScript?: CompanionScriptRun | null;
+  scriptHistory: CompanionScriptRun[];
+  blindbox?: CompanionBlindboxDaily | null;
+}
+
+export interface CompanionStateStore {
+  selectedCharacterId: string | null;
+  byChar: Record<string, CompanionCharacterBundle>;
+}
+
 

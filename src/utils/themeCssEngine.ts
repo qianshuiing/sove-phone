@@ -489,11 +489,45 @@ export const WIDGET_STARTER_CSS = `.widget-box {
   line-height: 1.45;
 }`;
 
+export function unwrapCssInput(raw: string): string {
+  let text = raw.trim();
+  if (!text) return '';
+  // Strip outer markdown code fences such as ```css ... ``` or ``` ... ```
+  const fenceMatch = text.match(/^```(?:css|scss|less|style)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
+  if (fenceMatch) {
+    text = fenceMatch[1].trim();
+  } else {
+    text = text.replace(/^```(?:css|scss|less|style)?\s*/i, '').replace(/```\s*$/i, '').trim();
+  }
+  // Strip <style ...> and </style> wrappers if pasted from HTML/tutorials
+  text = text.replace(/<style\b[^>]*>/gi, '').replace(/<\/style>/gi, '');
+  return text.trim();
+}
+
+export function unwrapHtmlInput(raw: string): string {
+  const text = raw.trim();
+  if (!text) return '';
+  const fenceMatch = text.match(/^```(?:html|htm|svg|xml)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
+  if (fenceMatch) {
+    return fenceMatch[1].trim();
+  }
+  return text;
+}
+
 function isSafeCssUrl(urlValue: string): boolean {
   const cleaned = urlValue.trim().replace(/^['"]|['"]$/g, '');
   if (/^https?:\/\//i.test(cleaned)) return true;
   if (/^data:image\/(png|jpeg|jpg|webp|gif|svg\+xml|avif);base64,[a-z0-9+/=\s]+$/i.test(cleaned)) {
     return true;
+  }
+  if (/^data:image\/svg\+xml(?:;charset=[^;,]+)?(?:;utf8)?,/i.test(cleaned)) {
+    const lower = cleaned.toLowerCase();
+    return (
+      !lower.includes('<script') &&
+      !lower.includes('javascript:') &&
+      !lower.includes('vbscript:') &&
+      !/\bon[a-z]+\s*=/i.test(cleaned)
+    );
   }
   if (
     /^data:(?:font\/(?:woff|woff2|ttf|otf)|application\/(?:font-woff|font-woff2|x-font-ttf|vnd\.ms-fontobject));base64,[a-z0-9+/=\s]+$/i.test(
@@ -580,9 +614,12 @@ function sanitizeDeclarations(rawBlock: string, allowSafeUrls: boolean): string 
 
     if (lower.includes('url(')) {
       if (!allowSafeUrls) continue;
-      const urlMatches = Array.from(val.matchAll(/url\(([^)]+)\)/gi));
+      const urlMatches = Array.from(
+        val.matchAll(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)\s]+))\s*\)/gi)
+      );
       const allUrlsSafe =
-        urlMatches.length > 0 && urlMatches.every((m) => isSafeCssUrl(m[1] ?? ''));
+        urlMatches.length > 0 &&
+        urlMatches.every((m) => isSafeCssUrl(m[1] ?? m[2] ?? m[3] ?? ''));
       if (!allUrlsSafe) continue;
     }
 
@@ -593,7 +630,9 @@ function sanitizeDeclarations(rawBlock: string, allowSafeUrls: boolean): string 
       const z = Number.parseInt(val, 10);
       if (Number.isFinite(z) && z > 40) val = '40';
     }
-    val = val.replace(/\b100vw\b/gi, '100%').replace(/\b100vh\b/gi, '100%');
+    val = val
+      .replace(/\b100vw\b/gi, '100%')
+      .replace(/\b100d?vh\b/gi, '100%');
 
     // Clamp oversized desktop widths from PC SillyTavern themes so mobile shell doesn't overflow horizontally
     if (prop === 'width' || prop === 'min-width') {
@@ -619,17 +658,67 @@ function isSafeCssImportRule(importLine: string): boolean {
   return /^https:\/\//i.test(targetUrl);
 }
 
+function splitSelectorsAtTopLevel(rawSelectors: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: '"' | "'" | null = null;
+
+  for (let i = 0; i < rawSelectors.length; i += 1) {
+    const ch = rawSelectors[i];
+    const prev = i > 0 ? rawSelectors[i - 1] : '';
+    if (quote) {
+      current += ch;
+      if (ch === quote && prev !== '\\') quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      current += ch;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      current += ch;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      current += ch;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      current += ch;
+      continue;
+    }
+    if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      if (current.trim()) parts.push(current.trim());
+      current = '';
+      continue;
+    }
+    current += ch;
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
 function scopeSelector(rawSelectors: string, scopeSelectorRoot: string): string {
-  return rawSelectors
-    .split(',')
+  return splitSelectorsAtTopLevel(rawSelectors)
     .map((sel) => {
       const s = sel.trim();
       if (!s) return '';
-      if (/^(:root|body|html|\.phone-shell|#mini-phone-shell|#chat-room-stage|#story-room-stage)$/i.test(s)) {
+      if (/^(:root|body|html|#app|\.app|#root|\.phone-shell|#mini-phone-shell|#chat-room-stage|#story-room-stage)$/i.test(s)) {
         return scopeSelectorRoot;
       }
       const replaced = s.replace(
-        /^(:root|body|html|\.phone-shell|#mini-phone-shell|#chat-room-stage|#story-room-stage)\b/i,
+        /^(:root|body|html|#app|\.app|#root|\.phone-shell|#mini-phone-shell|#chat-room-stage|#story-room-stage)(?=[\s.:#\[>+~]|$)/i,
         scopeSelectorRoot
       );
       if (replaced.startsWith(scopeSelectorRoot)) return replaced;
@@ -644,10 +733,11 @@ export function scopeCssStrictly(
   scopeSelectorRoot: string,
   options?: { allowSafeUrls?: boolean }
 ): string {
-  if (!rawCss.trim()) return '';
+  const unwrapped = unwrapCssInput(rawCss);
+  if (!unwrapped) return '';
   const allowSafeUrls = options?.allowSafeUrls ?? true;
 
-  const noComments = rawCss.replace(/\/\*[\s\S]*?\*\//g, '');
+  const noComments = unwrapped.replace(/\/\*[\s\S]*?\*\//g, '');
   const safeImports: string[] = [];
   const cleaned = noComments
     .replace(/@import[^;]*;/gi, (match) => {
@@ -686,6 +776,12 @@ export function scopeCssStrictly(
     if (headerLower.startsWith('@media') || headerLower.startsWith('@supports')) {
       const inner = scopeCssStrictly(body, scopeSelectorRoot, options);
       if (inner) output.push(`${header} {\n${inner}\n}`);
+      continue;
+    }
+
+    if (headerLower.startsWith('@layer')) {
+      const inner = scopeCssStrictly(body, scopeSelectorRoot, options);
+      if (inner) output.push(inner);
       continue;
     }
 
@@ -1313,12 +1409,26 @@ export function mapMufySelectorsForStory(rawCss: string): string {
 }
 
 export function mapSillyTavernSelectorsForGlobal(rawCss: string): string {
-  if (!rawCss.trim()) return '';
-  // Never inject SillyTavern PC DOM rules into the global mini-phone shell (#mini-phone-shell)
-  if (RAW_ST_CSS_DETECTOR_RE.test(rawCss)) {
-    return '';
+  const normalized = unwrapCssInput(rawCss);
+  if (!normalized) return '';
+  if (!RAW_ST_CSS_DETECTOR_RE.test(normalized) && !/[.#]mufy_/i.test(normalized) && !PC_DRAWER_SELECTOR_RE.test(normalized)) {
+    return normalized;
   }
-  return rawCss;
+  // Map common SillyTavern / Mufy global selectors onto mini-phone equivalents and tag PC-only drawer selectors for skipping
+  return normalized
+    .replace(
+      /(?:#left-nav-panel|#right-nav-panel|#WorldInfo|#rm_extensions_block|#extensions_settings|#rm_api_block|#user-settings-block|#ai-config-button|#drawer-content|#movingDivs|#expression-holder|#character_popup|#shadow_popup|#dialogue_popup|#select_chat_popup|#world_popup|#Backgrounds|#HotSwapWrapper|#completion_prompt_manager|#openai_settings|#qr--[^,\s{]*|\.drawer-content|\.drawer-icon|\.online_status|\.select2[^,\s{]*|\.standoutHeader|\.inline-drawer-header|\.popup[^,\s{]*|\.range-block|\.character_select|\.bogus_folder_select|\.avatar-container|\.bg_example|\.swipe_left|\.swipeRightBlock|\.swipes-counter|\.mesAvatarWrapper|\.mesIDDisplay|\.mes_timer|\.tokenCounterDisplay|\.mes_ghost|\.mes_buttons|\.mes_edit_buttons|\.extraMesButtons)\b/gi,
+      '__mp_pc_ignored__'
+    )
+    .replace(/(?:#bg1|#bg2|#bg_custom|#background_image|#sheld|#mufy_background_image)\b/gi, '#mini-phone-shell')
+    .replace(/#mufy_background_overlay\b/gi, '.phone-wallpaper-layer')
+    .replace(/#chat\b/gi, '.phone-main-viewport, .chat-message-list, .story-scroll-stage')
+    .replace(/(?:#top-bar|#top-settings-holder|#mufy_chat_header)\b/gi, '.phone-status-bar, .chat-header, .story-header')
+    .replace(/(?:#send_form|#form_sheld|#mufy_chat_input_container)\b/gi, '.phone-bottom-nav, .chat-input-bar, .story-input-bar')
+    .replace(/\.menu_button\b/gi, 'button')
+    .replace(/(?:div|\.mes)?\[is_user\s*=\s*["']?true["']?\]|\.mes\.user_mes|\.mufy_user_message_bubble\b/gi, '.chat-bubble-user, .story-card-user')
+    .replace(/(?:div|\.mes)?\[is_user\s*=\s*["']?false["']?\]|\.mes\.bot_mes|\.mufy_ai_message_bubble\b/gi, '.chat-bubble-char, .story-card-ai')
+    .replace(/(?:\.mes_block|\.mes|\.mufy_message_bubble)\b/gi, '.chat-bubble, .story-card');
 }
 
 export function scopeStoryMufyCss(
@@ -1905,13 +2015,13 @@ export function buildDesktopWidgetSandboxHtml(params: {
   const rawImage = widget.imageUrl?.trim() || '';
   const safeImageAttr = rawImage && isSafeMediaUrl(rawImage) ? escapeWidgetText(rawImage) : '';
 
-  const rawHtml = (widget.html || '').trim();
+  const rawHtml = unwrapHtmlInput(widget.html || '');
   const hydratedHtml = rawHtml
     .replace(/\{\{\s*title\s*\}\}/g, titleText)
     .replace(/\{\{\s*subtitle\s*\}\}/g, subtitleText)
     .replace(/\{\{\s*image\s*\}\}/g, safeImageAttr);
 
-  const rawCss = (widget.css || '').trim();
+  const rawCss = unwrapCssInput(widget.css || '');
   const autoScale = widget.autoScale !== false;
 
   const baseHeadCss = `
@@ -2078,23 +2188,23 @@ html, body {
 
   if (isFullHtmlDoc) {
     let doc = hydratedHtml;
-    const headInjection = `${baseHeadCss}\n${userCssBlock}`;
     if (/<\/head>/i.test(doc)) {
-      doc = doc.replace(/<\/head>/i, `${headInjection}\n</head>`);
+      doc = doc.replace(/<\/head>/i, `${baseHeadCss}\n</head>`);
     } else if (/<body[\s>]/i.test(doc)) {
-      doc = doc.replace(/<body([\s>])/i, `<head>${headInjection}</head><body$1`);
+      doc = doc.replace(/<body([\s>])/i, `<head>${baseHeadCss}</head><body$1`);
     } else {
-      doc = `<head>${headInjection}</head>${doc}`;
+      doc = `<head>${baseHeadCss}</head>${doc}`;
     }
 
     if (bgImgBlock && /<body[^>]*>/i.test(doc)) {
       doc = doc.replace(/<body([^>]*)>/i, `<body$1>\n${bgImgBlock}`);
     }
 
+    const tailInjection = `${userCssBlock ? `${userCssBlock}\n` : ''}${runtimeScript}`;
     if (/<\/body>/i.test(doc)) {
-      doc = doc.replace(/<\/body>/i, `${runtimeScript}\n</body>`);
+      doc = doc.replace(/<\/body>/i, `${tailInjection}\n</body>`);
     } else {
-      doc = `${doc}\n${runtimeScript}`;
+      doc = `${doc}\n${tailInjection}`;
     }
     return doc;
   }
@@ -2112,13 +2222,13 @@ html, body {
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 ${baseHeadCss}
-${userCssBlock}
 </head>
 <body>
 ${bgImgBlock}
 <div id="__mp_widget_stage">
 ${contentBody}
 </div>
+${userCssBlock}
 ${runtimeScript}
 </body>
 </html>`;

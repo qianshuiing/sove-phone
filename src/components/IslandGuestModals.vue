@@ -90,40 +90,6 @@ function scrollToLatestF2F() {
   });
 }
 
-watch(
-  () => props.activeCharacterId,
-  (charId) => {
-    if (!charId) return;
-    const st = store.islandCharacterStates.value[charId];
-    moveAreaTab.value = st?.locationArea === 'interior' ? 'interior' : 'exterior';
-    cardTab.value = 'f2f';
-    guestErrorNotice.value = '';
-    showCharMetaPanel.value = false;
-    const hasTurns = (store.islandFaceToFaceByChar.value[charId]?.length ?? 0) > 0;
-    showActionCardsPanel.value = !hasTurns;
-    scrollToLatestF2F();
-  },
-  { immediate: true }
-);
-
-watch(
-  () => cardTab.value,
-  (tab) => {
-    if (tab === 'f2f') {
-      scrollToLatestF2F();
-    }
-  }
-);
-
-watch(
-  () => activeFaceToFaceTurns.value.length,
-  () => {
-    if (cardTab.value === 'f2f') {
-      scrollToLatestF2F();
-    }
-  }
-);
-
 const guestCharacters = computed<CharacterProfile[]>(() =>
   store.characters.value
     .filter((c) => store.islandGuestIds.value.includes(c.id))
@@ -172,6 +138,40 @@ const userDisplayName = computed(() => {
   }
   return store.globalMask.value?.name?.trim() || 'user';
 });
+
+watch(
+  () => props.activeCharacterId,
+  (charId) => {
+    if (!charId) return;
+    const st = store.islandCharacterStates.value[charId];
+    moveAreaTab.value = st?.locationArea === 'interior' ? 'interior' : 'exterior';
+    cardTab.value = 'f2f';
+    guestErrorNotice.value = '';
+    showCharMetaPanel.value = false;
+    const hasTurns = (store.islandFaceToFaceByChar.value[charId]?.length ?? 0) > 0;
+    showActionCardsPanel.value = !hasTurns;
+    scrollToLatestF2F();
+  },
+  { immediate: true }
+);
+
+watch(
+  () => cardTab.value,
+  (tab) => {
+    if (tab === 'f2f') {
+      scrollToLatestF2F();
+    }
+  }
+);
+
+watch(
+  () => activeFaceToFaceTurns.value.length,
+  () => {
+    if (cardTab.value === 'f2f') {
+      scrollToLatestF2F();
+    }
+  }
+);
 
 function showNotice(msg: string) {
   guestActionNotice.value = msg;

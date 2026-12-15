@@ -33,6 +33,7 @@ import {
   MUFY_PLOT_TEMPLATES,
   MUFY_PRESET_REGEX_SCRIPTS,
 } from '../utils/mufySimulatorTemplates';
+import { parseRegexImportJson } from '../utils/sillyTavernEngine';
 
 export type { SimulatorStatusItem, SimulatorWorldData, SimulatorWorldNpc };
 
@@ -55,7 +56,7 @@ const emit = defineEmits<{
   (e: 'save', world: SimulatorWorldData): void;
 }>();
 
-const { worldBooks } = useAppStore();
+const { worldBooks, globalRegexRules } = useAppStore();
 
 function cloneRegexScript(script: StRegexScript): StRegexScript {
   return {
@@ -130,6 +131,12 @@ const wbImportError = ref('');
 const wbImportNotice = ref('');
 const coverFileInput = ref<HTMLInputElement | null>(null);
 const wbFileInput = ref<HTMLInputElement | null>(null);
+const regexFileInput = ref<HTMLInputElement | null>(null);
+const codeSnippetFileInput = ref<HTMLInputElement | null>(null);
+const codeSnippetTarget = ref<'opening' | string>('opening');
+const regexImportNotice = ref('');
+const regexImportError = ref('');
+const codeSnippetNotice = ref('');
 const expandedCommandTemplates = ref<Record<string, boolean>>({});
 const editingRegexIds = ref<Record<string, boolean>>({});
 
@@ -406,6 +413,131 @@ function removeRegexScript(idx: number) {
   draft.value.regexScripts.splice(idx, 1);
 }
 
+async function handleImportRegexFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  regexImportNotice.value = '';
+  regexImportError.value = '';
+  if (!file) return;
+
+  try {
+    const rawText = await file.text();
+    const parsedJson = JSON.parse(rawText) as Record<string, any> | unknown[];
+    let rawScriptsInput = rawText;
+    if (parsedJson && !Array.isArray(parsedJson) && typeof parsedJson === 'object') {
+      const cardExt =
+        (parsedJson.data &&
+          typeof parsedJson.data === 'object' &&
+          parsedJson.data.extensions?.regex_scripts) ||
+        parsedJson.extensions?.regex_scripts;
+      if (Array.isArray(cardExt)) {
+        rawScriptsInput = JSON.stringify(cardExt);
+      }
+    }
+
+    const imported = parseRegexImportJson(rawScriptsInput);
+    if (imported.length === 0) {
+      throw new Error('文件中未找到有效的 findRegex 美化正则规则');
+    }
+
+    const list = ensureRegexList();
+    for (const rule of imported) {
+      list.push({
+        id: createUid('rx'),
+        scriptName: rule.scriptName,
+        findRegex: rule.findRegex,
+        replaceString: rule.replaceString,
+        trimStrings: [...rule.trimStrings],
+        placement: [...rule.placement],
+        disabled: Boolean(rule.disabled),
+        markdownOnly: Boolean(rule.markdownOnly),
+        promptOnly: Boolean(rule.promptOnly),
+        runOnEdit: Boolean(rule.runOnEdit),
+        substituteRegex: rule.substituteRegex,
+        minDepth: rule.minDepth ?? null,
+        maxDepth: rule.maxDepth ?? null,
+      });
+    }
+    regexImportNotice.value = `已导入 ${imported.length} 条卡内正则美化规则`;
+  } catch (err) {
+    regexImportError.value = err instanceof Error ? err.message : '导入正则 JSON 失败';
+  } finally {
+    input.value = '';
+  }
+}
+
+function importFromPublicRegexWorkshop() {
+  regexImportNotice.value = '';
+  regexImportError.value = '';
+  const list = ensureRegexList();
+  let addedCount = 0;
+  for (const rule of globalRegexRules.value) {
+    if (!list.some((r) => r.scriptName === rule.scriptName && r.findRegex === rule.findRegex)) {
+      list.push({
+        id: createUid('rx'),
+        scriptName: rule.scriptName,
+        findRegex: rule.findRegex,
+        replaceString: rule.replaceString,
+        trimStrings: [...(rule.trimStrings ?? [])],
+        placement: [...(rule.placement ?? [2])],
+        disabled: Boolean(rule.disabled),
+        markdownOnly: Boolean(rule.markdownOnly),
+        promptOnly: Boolean(rule.promptOnly),
+        runOnEdit: Boolean(rule.runOnEdit),
+        substituteRegex: rule.substituteRegex ?? 0,
+        minDepth: rule.minDepth ?? null,
+        maxDepth: rule.maxDepth ?? null,
+      });
+      addedCount += 1;
+    }
+  }
+  regexImportNotice.value =
+    addedCount > 0 ? `已从「正则工坊」同步 ${addedCount} 条规则到当前世界卡` : '正则工坊规则已全部在当前卡片中';
+}
+
+function triggerCodeSnippetImport(target: 'opening' | string) {
+  codeSnippetTarget.value = target;
+  codeSnippetNotice.value = '';
+  codeSnippetFileInput.value?.click();
+}
+
+async function handleImportCodeSnippetFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  if (!file) return;
+
+  try {
+    const raw = (await file.text()).trim();
+    if (!raw) return;
+    const lower = file.name.toLowerCase();
+    let formatted = raw;
+    if (lower.endsWith('.css') && !/<style/i.test(raw)) {
+      formatted = `\`\`\`html\n<style>\n${raw}\n</style>\n\`\`\``;
+    } else if (lower.endsWith('.svg') && !/```svg/i.test(raw)) {
+      formatted = `\`\`\`svg\n${raw}\n\`\`\``;
+    } else if (lower.endsWith('.html') || lower.endsWith('.htm')) {
+      if (!/```html/i.test(raw)) {
+        formatted = `\`\`\`html\n${raw}\n\`\`\``;
+      }
+    }
+
+    if (codeSnippetTarget.value === 'opening') {
+      appendToOpening(formatted);
+      codeSnippetNotice.value = `已将「${file.name}」代码美化插入默认开场白`;
+    } else {
+      const targetCmd = (draft.value.commandPanels || []).find(
+        (c) => c.id === codeSnippetTarget.value
+      );
+      if (targetCmd) {
+        targetCmd.outputTemplate = formatted;
+        expandedCommandTemplates.value[targetCmd.id] = true;
+      }
+    }
+  } finally {
+    input.value = '';
+  }
+}
+
 // ==========================================
 // 世界书操作
 // ==========================================
@@ -519,6 +651,13 @@ function handleSave() {
     aria-label="编辑世界"
     class="absolute inset-0 z-40 flex flex-col bg-theme-bg text-theme-ink"
   >
+    <input
+      ref="codeSnippetFileInput"
+      type="file"
+      accept=".html,.htm,.css,.svg,.txt,.md"
+      class="hidden"
+      @change="handleImportCodeSnippetFile"
+    />
     <!-- Top Header -->
     <header class="flex h-12 shrink-0 items-center justify-between border-b border-theme-border bg-theme-bg px-3">
       <button
@@ -844,8 +983,21 @@ function handleSave() {
       <!-- 3. 开局设定（含 Mufy 语法标签 & HTML 代码模板快捷插入） -->
       <div v-else-if="activeSection === 'opening'" class="space-y-4">
         <div class="space-y-2 rounded-2xl border border-theme-border bg-theme-surface-soft p-3">
-          <p class="text-xs font-semibold text-theme-accent-deep">
-            Mufy 开场语法与可视化卡片快捷插入（将追加到默认开场白）
+          <div class="flex flex-wrap items-center justify-between gap-2">
+            <p class="text-xs font-semibold text-theme-accent-deep">
+              Mufy 开场语法与可视化卡片快捷插入
+            </p>
+            <button
+              type="button"
+              class="flex min-h-[28px] items-center gap-1 rounded-lg border border-theme-border bg-theme-bg px-2 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint"
+              @click="triggerCodeSnippetImport('opening')"
+            >
+              <FileUp :size="12" />
+              <span>导入 .html/.css/.txt 代码</span>
+            </button>
+          </div>
+          <p v-if="codeSnippetNotice" class="text-[11px] text-[#2E5138]">
+            {{ codeSnippetNotice }}
           </p>
           <div class="flex flex-wrap gap-1.5">
             <button
@@ -1096,6 +1248,14 @@ function handleSave() {
                   >
                     套用{{ tpl.title.split('：')[0] }}
                   </button>
+                  <button
+                    type="button"
+                    class="inline-flex items-center gap-1 rounded-md border border-theme-border bg-theme-tint px-2 py-0.5 text-[10.5px] text-theme-accent-deep hover:bg-theme-tint-hover"
+                    @click="triggerCodeSnippetImport(cmd.id)"
+                  >
+                    <FileUp :size="11" />
+                    <span>导入 .html/.css</span>
+                  </button>
                 </div>
                 <textarea
                   v-model="cmd.outputTemplate"
@@ -1289,22 +1449,46 @@ function handleSave() {
 
         <!-- 完整卡内正则美化编辑器 -->
         <div class="space-y-2.5 border-t border-theme-border pt-3">
+          <input
+            ref="regexFileInput"
+            type="file"
+            accept=".json"
+            class="hidden"
+            @change="handleImportRegexFile"
+          />
+
           <div class="flex flex-wrap items-center justify-between gap-2">
             <div>
               <p class="text-xs font-medium text-theme-accent-deep">
                 卡内正则美化规则（{{ draft.regexScripts?.length ?? 0 }} 条 · 仅当前世界生效）
               </p>
               <p class="text-[11px] text-theme-ink-muted">
-                对 AI 输出正文执行正则清洗与样式包裹，与公共正则库相互独立。
+                对 AI 输出正文执行正则清洗与 HTML 样式包裹，支持直接导入独立正则 .json 或从公共正则工坊同步。
               </p>
             </div>
-            <div class="flex items-center gap-1.5">
+            <div class="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                class="flex min-h-[30px] items-center gap-1 rounded-lg border border-theme-border bg-theme-tint px-2 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+                @click="regexFileInput?.click()"
+              >
+                <FileUp :size="12" />
+                <span>导入正则 .json</span>
+              </button>
+              <button
+                v-if="globalRegexRules.length > 0"
+                type="button"
+                class="min-h-[30px] rounded-lg border border-theme-border bg-theme-surface-soft px-2 text-[11px] text-theme-accent-deep hover:bg-theme-tint"
+                @click="importFromPublicRegexWorkshop"
+              >
+                从正则工坊同步
+              </button>
               <button
                 type="button"
                 class="min-h-[30px] rounded-lg border border-theme-border bg-theme-surface-soft px-2 text-[11px] text-theme-accent-deep hover:bg-theme-tint"
                 @click="addMufyRegexPresets"
               >
-                + Mufy美化预设
+                + Mufy预设
               </button>
               <button
                 type="button"
@@ -1315,6 +1499,19 @@ function handleSave() {
               </button>
             </div>
           </div>
+
+          <p
+            v-if="regexImportNotice"
+            class="rounded-xl border border-[#C6D8CA] bg-[#EDF4EE] px-3 py-1.5 text-[11px] text-[#2E5138]"
+          >
+            {{ regexImportNotice }}
+          </p>
+          <p
+            v-if="regexImportError"
+            class="rounded-xl border border-[#E5C9C5] bg-[#FAF0EE] px-3 py-1.5 text-[11px] text-[#A44A42]"
+          >
+            {{ regexImportError }}
+          </p>
 
           <div v-if="draft.regexScripts && draft.regexScripts.length > 0" class="space-y-2">
             <div

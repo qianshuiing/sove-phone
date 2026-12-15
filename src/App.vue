@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { AlertTriangle, X } from 'lucide-vue-next';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { AlertTriangle, MessageCircle, User, X } from 'lucide-vue-next';
 import PhoneStatusBar from './components/PhoneStatusBar.vue';
 import BottomNavBar from './components/BottomNavBar.vue';
 import MistSplashScreen from './components/MistSplashScreen.vue';
 import RainGlassSplashScreen from './components/RainGlassSplashScreen.vue';
 import BrandBadgeSplashScreen from './components/BrandBadgeSplashScreen.vue';
 import { getBrandIconOption } from './utils/brandIcons';
+import {
+  isChatApiConfigured,
+  pickProactiveCandidateCharacter,
+  requestProactiveCharacterTopicMessage,
+  type ProactiveTopicNotification,
+} from './utils/proactiveChatEngine';
+import { generateImageViaApi } from './utils/mediaApiEngine';
+import { getEffectiveNow } from './utils/timeEngine';
 import HomeScreenView from './views/HomeScreenView.vue';
 import ChatAppView from './views/ChatAppView.vue';
 import StoryModeAppView from './views/StoryModeAppView.vue';
@@ -22,7 +30,7 @@ import PromptLabAppView from './views/PromptLabAppView.vue';
 import Toolbox from './components/Toolbox.vue';
 import ZCodeAppView from './views/ZCodeAppView.vue';
 import MomentsAppView from './views/MomentsAppView.vue';
-import IslandView from './views/IslandView.vue';
+import CompanionView from './views/CompanionView.vue';
 import SimulatorView from './views/SimulatorView.vue';
 import XuBuXueAppView from './views/XuBuXueAppView.vue';
 import FloatingMusicBall from './components/FloatingMusicBall.vue';
@@ -163,6 +171,214 @@ function handleOpenMusicPlayer() {
   }
   handleOpenTool(musicTool.id);
 }
+
+function handleOpenCompanionChat(characterId: string, prefillText?: string) {
+  store.requestOpenSingleChat(characterId, prefillText);
+  handleOpenApp('chat');
+}
+
+const proactiveToast = ref<ProactiveTopicNotification | null>(null);
+const toastAvatarError = ref(false);
+const lastUserInteractionAt = ref(Date.now());
+const sessionReadyAt = ref(Date.now());
+
+let proactivePollTimer: ReturnType<typeof setInterval> | null = null;
+let proactiveToastHideTimer: ReturnType<typeof setTimeout> | null = null;
+let isRunningProactiveCheck = false;
+
+function markUserInteraction() {
+  lastUserInteractionAt.value = Date.now();
+}
+
+watch(
+  [() => showSplash.value, () => store.isStoreHydrated.value],
+  ([splashing, hydrated]) => {
+    if (!splashing && hydrated) {
+      sessionReadyAt.value = Date.now();
+    }
+  },
+  { immediate: true }
+);
+
+function dismissProactiveToast() {
+  if (proactiveToastHideTimer) {
+    clearTimeout(proactiveToastHideTimer);
+    proactiveToastHideTimer = null;
+  }
+  proactiveToast.value = null;
+}
+
+function openProactiveNotification(toast: ProactiveTopicNotification) {
+  store.requestOpenSingleChat(toast.characterId);
+  handleOpenApp('chat');
+  dismissProactiveToast();
+}
+
+async function checkAndTriggerProactiveChat() {
+  if (isRunningProactiveCheck) return;
+  if (showSplash.value || !store.isStoreHydrated.value) return;
+  if (store.tavernSettings.value.proactiveChatEnabled === false) return;
+  if (store.isChatAiBusy.value) return;
+  if (!isChatApiConfigured(store.aiSettings.value, store.activeChatApiProfile.value)) return;
+
+  const intervalMinutes = Math.max(
+    1,
+    store.tavernSettings.value.proactiveChatIntervalMinutes ?? 120
+  );
+  const intervalMs = intervalMinutes * 60_000;
+  const maxConsecutive = Math.max(
+    1,
+    store.tavernSettings.value.proactiveChatMaxConsecutive ?? 1
+  );
+
+  // Enforce global cooldown across all characters so messages arrive naturally
+  if (Date.now() - store.lastProactiveGlobalAt.value < Math.max(45_000, intervalMs)) {
+    return;
+  }
+
+  const isViewingChatApp = activeTab.value === 'home' && activeApp.value === 'chat';
+  const currentRoomCharId = isViewingChatApp ? store.activeSingleChatRoomId.value : null;
+
+  const candidate = pickProactiveCandidateCharacter({
+    characters: store.characters.value,
+    singleChats: store.singleChats.value,
+    activeRoomCharId: currentRoomCharId,
+    intervalMs,
+    maxConsecutive,
+    lastActivityRealAtByChar: store.lastChatActivityRealAtByChar.value,
+    proactiveConsecutiveByChar: store.proactiveConsecutiveByChar.value,
+    lastUserGlobalInteractionAt: lastUserInteractionAt.value,
+    sessionReadyAt: sessionReadyAt.value,
+  });
+
+  if (!candidate) return;
+
+  isRunningProactiveCheck = true;
+  try {
+    const archive = store.ensureActiveArchive(candidate.id);
+    const messages = store.singleChats.value[candidate.id] ?? [];
+    const userMask = store.resolveCharacterEffectiveMask(candidate.id);
+    const anchorRealAt =
+      store.lastChatActivityRealAtByChar.value[candidate.id] ?? sessionReadyAt.value;
+    const idleElapsedMs = Math.max(0, Date.now() - anchorRealAt);
+
+    const res = await requestProactiveCharacterTopicMessage({
+      character: candidate,
+      worldBooks: store.worldBooks.value,
+      archive,
+      messages,
+      stickers: store.stickers.value,
+      preset: store.activePreset.value,
+      settings: store.aiSettings.value,
+      profile: store.activeChatApiProfile.value,
+      userMask,
+      timeSettings: store.timeSettings.value,
+      globalRegexRules: store.globalRegexRules.value,
+      tavernSettings: store.tavernSettings.value,
+      behaviorPolicy: store.resolveEffectiveBehaviorPolicy(candidate.id),
+      familyState: store.getPairFamilyState(candidate.id),
+      pairChildren: store.getChildrenForCharacter(candidate.id),
+      allCharacters: store.characters.value,
+      characterRelations: store.characterRelations.value,
+      storyMessages: store.storyChats.value[candidate.id] ?? [],
+      idleElapsedMs,
+      onTokenUsage: store.recordTokenUsage,
+    });
+
+    if (!res.ok) return;
+    if (!store.characters.value.some((c) => c.id === candidate.id)) return;
+
+    const latestMsgs = store.singleChats.value[candidate.id] ?? [];
+    const lastMsgTime = latestMsgs[latestMsgs.length - 1]?.createdAt ?? 0;
+    let tsCursor = Math.max(getEffectiveNow(store.timeSettings.value).getTime(), lastMsgTime + 2000);
+
+    for (let i = 0; i < res.variants.length; i += 1) {
+      const variant = res.variants[i];
+      if (i > 0) {
+        tsCursor += 2000 + Math.min(3000, variant.content.length * 80);
+      }
+      let resolvedImageUrl = variant.imageUrl;
+      if (
+        variant.messageType === 'image' &&
+        variant.imagePrompt &&
+        store.imageApiSettings.value.enabled
+      ) {
+        const imgRes = await generateImageViaApi(
+          store.imageApiSettings.value,
+          variant.imagePrompt
+        );
+        if (imgRes.ok) {
+          resolvedImageUrl = imgRes.url;
+        }
+      }
+      store.appendSingleRichMessage(candidate.id, {
+        senderRole: 'character',
+        senderId: candidate.id,
+        senderName: candidate.name,
+        messageType: variant.messageType,
+        content: variant.content,
+        voiceDuration: variant.voiceDuration,
+        transferAmount: variant.transferAmount,
+        transferNote: variant.transferNote,
+        transferStatus: variant.transferStatus,
+        stickerUrl: variant.stickerUrl,
+        stickerName: variant.stickerName,
+        imageUrl: resolvedImageUrl,
+        imagePrompt: variant.imagePrompt,
+        createdAt: tsCursor,
+      });
+    }
+
+    const isInSameRoom =
+      activeTab.value === 'home' &&
+      activeApp.value === 'chat' &&
+      store.activeSingleChatRoomId.value === candidate.id;
+
+    store.recordProactiveDelivery(candidate.id, { markUnread: !isInSameRoom });
+
+    if (!isInSameRoom) {
+      toastAvatarError.value = false;
+      proactiveToast.value = {
+        id: `proactive_${Date.now()}`,
+        characterId: candidate.id,
+        characterName: candidate.name,
+        characterAvatar: candidate.avatar,
+        previewText: res.previewText,
+        createdAt: Date.now(),
+      };
+      if (proactiveToastHideTimer) {
+        clearTimeout(proactiveToastHideTimer);
+      }
+      proactiveToastHideTimer = setTimeout(() => {
+        proactiveToast.value = null;
+        proactiveToastHideTimer = null;
+      }, 6500);
+    }
+  } finally {
+    isRunningProactiveCheck = false;
+  }
+}
+
+onMounted(() => {
+  window.addEventListener('pointerdown', markUserInteraction, { passive: true });
+  window.addEventListener('keydown', markUserInteraction, { passive: true });
+  proactivePollTimer = setInterval(() => {
+    void checkAndTriggerProactiveChat();
+  }, 15_000);
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener('pointerdown', markUserInteraction);
+  window.removeEventListener('keydown', markUserInteraction);
+  if (proactivePollTimer) {
+    clearInterval(proactivePollTimer);
+    proactivePollTimer = null;
+  }
+  if (proactiveToastHideTimer) {
+    clearTimeout(proactiveToastHideTimer);
+    proactiveToastHideTimer = null;
+  }
+});
 </script>
 
 <template>
@@ -197,6 +413,61 @@ function handleOpenMusicPlayer() {
 
       <!-- Top mini-phone status bar -->
       <PhoneStatusBar class="relative z-[1]" />
+
+      <!-- Proactive Character Message Banner -->
+      <Transition
+        enter-active-class="transition-all duration-200 ease-out"
+        enter-from-class="-translate-y-3 opacity-0"
+        enter-to-class="translate-y-0 opacity-100"
+        leave-active-class="transition-all duration-150 ease-in"
+        leave-from-class="translate-y-0 opacity-100"
+        leave-to-class="-translate-y-3 opacity-0"
+      >
+        <div
+          v-if="proactiveToast && !showSplash"
+          class="pointer-events-auto absolute inset-x-3 top-9 z-40 flex items-center gap-2.5 rounded-[20px] border border-theme-border bg-theme-surface/95 p-2.5 shadow-[0_14px_32px_rgba(46,58,70,0.16)] backdrop-blur-md"
+        >
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 items-center gap-2.5 text-left active:scale-[0.99]"
+            @click="openProactiveNotification(proactiveToast)"
+          >
+            <div class="flex h-10 w-10 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-theme-border bg-theme-tint text-theme-accent-deep">
+              <img
+                v-if="proactiveToast.characterAvatar && !toastAvatarError"
+                :src="proactiveToast.characterAvatar"
+                :alt="proactiveToast.characterName"
+                referrerPolicy="no-referrer"
+                class="h-full w-full object-cover"
+                @error="toastAvatarError = true"
+              />
+              <User v-else :size="18" />
+            </div>
+            <div class="min-w-0 flex-1">
+              <div class="flex items-center gap-1.5">
+                <span class="text-xs font-semibold text-theme-ink truncate">
+                  {{ proactiveToast.characterName }}
+                </span>
+                <span class="inline-flex items-center gap-0.5 text-[10px] font-medium text-theme-accent-deep shrink-0">
+                  <MessageCircle :size="10" />
+                  <span>主动发来消息</span>
+                </span>
+              </div>
+              <p class="mt-0.5 text-xs text-theme-ink-muted truncate">
+                {{ proactiveToast.previewText }}
+              </p>
+            </div>
+          </button>
+          <button
+            type="button"
+            aria-label="关闭消息横幅"
+            class="flex h-8 w-8 shrink-0 items-center justify-center rounded-xl text-theme-ink-muted hover:bg-theme-tint-hover hover:text-theme-ink"
+            @click.stop="dismissProactiveToast()"
+          >
+            <X :size="14" />
+          </button>
+        </div>
+      </Transition>
 
       <!-- Storage Quota / Persistence Alert Banner -->
       <div
@@ -319,9 +590,11 @@ function handleOpenMusicPlayer() {
             @open-app="handleOpenApp"
             @open-tool="handleOpenTool"
           />
-          <IslandView
+          <CompanionView
             v-else-if="activeTab === 'island'"
             key="tab-island"
+            @open-app="handleOpenApp"
+            @open-chat="handleOpenCompanionChat"
           />
           <SimulatorView
             v-else

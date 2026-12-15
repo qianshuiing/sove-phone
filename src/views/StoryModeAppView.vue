@@ -63,6 +63,7 @@ import {
   mergeRegexScripts,
 } from '../utils/sillyTavernEngine';
 import { STORY_UI_THEMES } from '../utils/storyHtmlRenderer';
+import type { InteractiveBridgeCommand } from '../utils/interactiveSandboxEngine';
 import {
   isSafeMediaUrl,
   resolveChatVisual,
@@ -469,6 +470,31 @@ function handleSelectOption(optionText: string) {
     return;
   }
   void handleSendStoryInput(optionText);
+}
+
+function handleBridgeCommand(cmd: InteractiveBridgeCommand) {
+  if (cmd.kind === 'send') {
+    if (cmd.text) void handleSendStoryInput(cmd.text);
+    return;
+  }
+  if (cmd.kind === 'fill') {
+    if (cmd.text) draftInput.value = cmd.text;
+    return;
+  }
+  if (cmd.kind === 'trigger') {
+    void triggerStoryGeneration();
+    return;
+  }
+  if (cmd.kind === 'option') {
+    handleSelectOption(cmd.text);
+    return;
+  }
+  if (cmd.kind === 'toast' && cmd.text) {
+    summaryBanner.value = cmd.text;
+    window.setTimeout(() => {
+      if (summaryBanner.value === cmd.text) summaryBanner.value = '';
+    }, 2600);
+  }
 }
 
 const availableStoryGreetings = computed<string[]>(() => {
@@ -1420,12 +1446,14 @@ async function handleSummarizeNow() {
             :raw-content="renderStoryDisplayContent(msg, msgIdx)"
             :scope-id="`story-msg-${msg.id}`"
             :theme-id="activeThemeId"
+            :char-name="activeCharacter.name"
+            :user-name="effectiveUserMask?.name?.trim() || '我'"
             :render-version="renderVersion"
             :hide-status-bar="activeRoomSettings.hideInlineStatusBar"
             :dialogue-highlight="activeRoomSettings.dialogueHighlightEnabled"
             :quote-color="syncedChatVisual?.quoteTextColor || ''"
             :italics-color="syncedChatVisual?.italicsTextColor || ''"
-            @select-option="handleSelectOption"
+            @bridge-command="handleBridgeCommand"
           />
 
           <!-- Optional Translated Prose -->
