@@ -3,9 +3,16 @@ import type {
   ChatThemePreset,
   ChatThemeVisualConfig,
   CustomWidgetTemplate,
+  DesktopIconVisualStyle,
   ExtractedThemeMediaItem,
+  GlobalButtonShapeStyle,
+  GlobalCardSurfaceStyle,
   GlobalThemePreset,
   GlobalThemeVisualConfig,
+  SimulatorThemePreset,
+  SimulatorThemeVisualConfig,
+  StoryBeautifyPreset,
+  StoryBeautifyVisualConfig,
   ThemePaletteTokens,
 } from '../types/models';
 
@@ -185,7 +192,91 @@ export const DEFAULT_GLOBAL_VISUAL: Required<GlobalThemeVisualConfig> = {
   iconBorderColor: '',
   iconBgColor: '',
   iconShadowCss: '',
+  buttonShape: 'default',
+  cardStyle: 'default',
+  fontFamily: '',
 };
+
+export const GLOBAL_FONT_PRESETS: Array<{ id: string; label: string; value: string }> = [
+  { id: 'default', label: '系统默认', value: '' },
+  {
+    id: 'serif',
+    label: '优雅衬线',
+    value: '"Noto Serif SC", "Songti SC", "STSong", Georgia, serif',
+  },
+  {
+    id: 'round',
+    label: '温润圆体',
+    value: '"PingFang SC", "Hiragino Sans GB", "YouYuan", "Microsoft YaHei", sans-serif',
+  },
+  {
+    id: 'mono',
+    label: '极客等宽',
+    value: '"JetBrains Mono", "Fira Code", ui-monospace, SFMono-Regular, Menlo, monospace',
+  },
+];
+
+export const GLOBAL_BEAUTIFY_SNIPPETS: Array<{
+  id: string;
+  label: string;
+  formatLabel: string;
+  content: string;
+}> = [
+  {
+    id: 'css_tutorial',
+    label: 'CSS 样式示例',
+    formatLabel: 'CSS',
+    content: `/* 支持直接写 :root / body / button / .card / .desktop-app-icon */
+body {
+  background: linear-gradient(155deg, #FBF2F6 0%, #EEF4FA 100%);
+  color: #3B2E36;
+}
+button {
+  border-radius: 999px;
+}
+.card {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(10px);
+  border-radius: 24px;
+}
+.desktop-app-icon {
+  border-radius: 22px;
+}`,
+  },
+  {
+    id: 'kv_config',
+    label: '中文配置清单',
+    formatLabel: '配置清单',
+    content: `# 无需懂代码，按行写中文或英文键值对即可生效
+背景颜色: #F7F2F5
+卡片背景: rgba(255, 255, 255, 0.85)
+主题色: #C98CA7
+文字颜色: #3D2E36
+渐变背景: linear-gradient(145deg, #FCEEF4 0%, #EDF3FA 100%)
+按钮形状: 胶囊
+卡片质感: 毛玻璃
+图标风格: 玻璃
+图标圆角: 22
+全局字体: 优雅衬线`,
+  },
+  {
+    id: 'json_pack',
+    label: 'JSON 主题包',
+    formatLabel: 'JSON',
+    content: `{
+  "name": "夜航微蓝",
+  "bg": "#1B212C",
+  "surface": "#232B39",
+  "accent": "#8FAFD4",
+  "ink": "#E6ECF5",
+  "buttonShape": "soft",
+  "cardStyle": "glass",
+  "iconStyle": "glass",
+  "iconRadius": 16,
+  "gradient": "linear-gradient(160deg, #1A202B 0%, #242E3F 100%)"
+}`,
+  },
+];
 
 export const DEFAULT_CHAT_VISUAL: Required<ChatThemeVisualConfig> = {
   bubbleStyle: 'im_bubble',
@@ -283,11 +374,20 @@ export function isSafeCssGradient(val?: string): boolean {
   return /(?:repeating-)?(?:linear|radial|conic)-gradient\s*\(/i.test(trimmed);
 }
 
+function sanitizeFontFamilyValue(raw?: string): string {
+  if (!raw || typeof raw !== 'string') return '';
+  const cleaned = raw.trim().replace(/[;{}<>]/g, '');
+  if (!cleaned || /url\(|expression\(|javascript:/i.test(cleaned)) return '';
+  return cleaned.slice(0, 200);
+}
+
 export function resolveGlobalVisual(theme?: GlobalThemePreset | null): Required<GlobalThemeVisualConfig> {
   const rawGradient = theme?.visual?.backgroundGradient?.trim() ?? '';
   const rawIconBorder = theme?.visual?.iconBorderColor?.trim() ?? '';
   const rawIconBg = theme?.visual?.iconBgColor?.trim() ?? '';
   const rawIconShadow = theme?.visual?.iconShadowCss?.trim() ?? '';
+  const rawButtonShape = theme?.visual?.buttonShape;
+  const rawCardStyle = theme?.visual?.cardStyle;
   return {
     wallpaperBlur: Math.max(0, Math.min(20, theme?.visual?.wallpaperBlur ?? DEFAULT_GLOBAL_VISUAL.wallpaperBlur)),
     wallpaperOpacity: Math.max(15, Math.min(100, theme?.visual?.wallpaperOpacity ?? DEFAULT_GLOBAL_VISUAL.wallpaperOpacity)),
@@ -298,6 +398,15 @@ export function resolveGlobalVisual(theme?: GlobalThemePreset | null): Required<
     iconBorderColor: rawIconBorder && !/[;{}<>]/.test(rawIconBorder) ? rawIconBorder : '',
     iconBgColor: rawIconBg && !/[;{}<>]/.test(rawIconBg) ? rawIconBg : '',
     iconShadowCss: rawIconShadow && !/[;{}<>]/.test(rawIconShadow) && !/url\(/i.test(rawIconShadow) ? rawIconShadow : '',
+    buttonShape:
+      rawButtonShape === 'pill' || rawButtonShape === 'soft' || rawButtonShape === 'square'
+        ? rawButtonShape
+        : 'default',
+    cardStyle:
+      rawCardStyle === 'glass' || rawCardStyle === 'flat' || rawCardStyle === 'sketch'
+        ? rawCardStyle
+        : 'default',
+    fontFamily: sanitizeFontFamilyValue(theme?.visual?.fontFamily),
   };
 }
 
@@ -426,6 +535,248 @@ export function createDefaultChatTheme(): ChatThemePreset {
   };
 }
 
+export const DEFAULT_STORY_BEAUTIFY_ID = 'story_beautify_default';
+
+export const BUILTIN_STORY_BEAUTIFY_PRESETS: StoryBeautifyPreset[] = [
+  {
+    id: DEFAULT_STORY_BEAUTIFY_ID,
+    name: '原生手账（跟随角色）',
+    description: '保持各角色选定的手账主题底色与默认排印',
+    css: '',
+    visual: {},
+    updatedAt: 1700000000100,
+  },
+  {
+    id: 'story_beautify_parchment',
+    name: '典雅羊皮信笺',
+    description: '暖米纸质感卡片、细腻古铜描边与衬线文学排版',
+    css: `.story-scroll-stage {
+  background: linear-gradient(170deg, #FBF7EE 0%, #F2E9D8 100%);
+}
+.story-card-ai {
+  background: rgba(255, 252, 245, 0.92);
+  border-color: #D7C6AA;
+  box-shadow: 0 6px 20px rgba(74, 54, 34, 0.06);
+}
+.story-card-user {
+  background: rgba(235, 223, 201, 0.85);
+  border-color: #C7B290;
+}
+.story-header, .story-input-bar {
+  background: rgba(250, 244, 233, 0.94);
+  border-color: #DDD0BA;
+}`,
+    visual: {
+      cardRadius: 16,
+      fontFamily: '"Noto Serif SC", "Songti SC", "STSong", Georgia, serif',
+      accentColor: '#8B6343',
+    },
+    updatedAt: 1700000000101,
+  },
+  {
+    id: 'story_beautify_mist_glass',
+    name: '清冷雾蓝毛玻璃',
+    description: '冰雾蓝渐层底幕配合浮霜透明叙事卡片',
+    css: `.story-scroll-stage {
+  background: linear-gradient(160deg, #F2F6FA 0%, #E3ECF5 100%);
+}
+.story-card-ai {
+  background: rgba(255, 255, 255, 0.78);
+  backdrop-filter: blur(12px);
+  border-color: rgba(152, 175, 199, 0.45);
+  box-shadow: 0 8px 24px rgba(52, 74, 98, 0.06);
+}
+.story-card-user {
+  background: rgba(219, 230, 242, 0.82);
+  backdrop-filter: blur(10px);
+  border-color: rgba(130, 158, 186, 0.45);
+}
+.story-statusbar-drawer {
+  background: rgba(244, 248, 252, 0.86);
+  backdrop-filter: blur(10px);
+}`,
+    visual: {
+      cardRadius: 20,
+      accentColor: '#536D88',
+    },
+    updatedAt: 1700000000102,
+  },
+  {
+    id: 'story_beautify_night_velvet',
+    name: '星夜丝绒剧场',
+    description: '深海暮夜底色搭配淡银星辉边框，适合沉浸夜读',
+    css: `.story-scroll-stage, .story-backdrop-overlay {
+  background: linear-gradient(175deg, #161B24 0%, #1E2533 100%);
+}
+.story-header, .story-input-bar, .story-statusbar-drawer {
+  background: rgba(22, 27, 36, 0.92);
+  border-color: rgba(164, 185, 214, 0.18);
+  color: #EAEFF6;
+}
+.story-card-ai {
+  background: rgba(33, 41, 56, 0.88);
+  border-color: rgba(164, 185, 214, 0.22);
+  color: #E7EDF5;
+}
+.story-card-user {
+  background: rgba(54, 70, 96, 0.72);
+  border-color: rgba(164, 185, 214, 0.30);
+  color: #F4F7FC;
+}`,
+    visual: {
+      cardRadius: 18,
+      cardText: '#E7EDF5',
+      userCardText: '#F4F7FC',
+      accentColor: '#98B4D4',
+    },
+    updatedAt: 1700000000103,
+  },
+];
+
+export const DEFAULT_SIMULATOR_THEME_ID = 'sim_theme_default';
+
+export const BUILTIN_SIMULATOR_THEMES: SimulatorThemePreset[] = [
+  {
+    id: DEFAULT_SIMULATOR_THEME_ID,
+    name: '影院深幕（默认）',
+    description: '以各张世界卡封面为全屏底图，搭配自适应磨砂顶底栏',
+    css: '',
+    visual: {},
+    updatedAt: 1700000000200,
+  },
+  {
+    id: 'sim_theme_gold_scroll',
+    name: '鎏金秘典书卷',
+    description: '微醺羊皮衬线剧场感，微金描边与沉稳顶底护栏',
+    css: `.sim-header, .sim-input-bar {
+  background: rgba(24, 20, 16, 0.84);
+  border-color: rgba(212, 180, 118, 0.28);
+  color: #F6EFE2;
+}
+.sim-ai-turn {
+  font-family: "Noto Serif SC", "Songti SC", Georgia, serif;
+  line-height: 1.85;
+}
+.sim-user-bubble {
+  background: rgba(68, 54, 38, 0.86);
+  border-color: rgba(216, 184, 122, 0.38);
+  color: #FBF4E6;
+}
+.sim-slot-box, .sim-author-note {
+  background: rgba(28, 22, 17, 0.72);
+  border-color: rgba(212, 180, 118, 0.26);
+  color: #F3EAD9;
+}`,
+    visual: {
+      shadeColor: 'black',
+      shadeOpacity: 58,
+      fontFamily: '"Noto Serif SC", "Songti SC", Georgia, serif',
+      accentColor: '#D4B476',
+    },
+    updatedAt: 1700000000201,
+  },
+  {
+    id: 'sim_theme_ivory_daylight',
+    name: '象牙昼光手札',
+    description: '柔亮象牙白底纸滤镜，清爽日光阅读氛围',
+    css: `.sim-shade-layer {
+  background: rgba(250, 247, 240, 0.82);
+}
+.sim-header, .sim-input-bar {
+  background: rgba(252, 250, 245, 0.90);
+  border-color: rgba(95, 112, 130, 0.16);
+  color: #2B3642;
+}
+.sim-slot-box, .sim-author-note {
+  background: rgba(255, 255, 255, 0.82);
+  border-color: rgba(140, 156, 174, 0.24);
+  color: #2B3642;
+}
+.sim-user-bubble {
+  background: #536D88;
+  border-color: #536D88;
+  color: #FAF8F4;
+}`,
+    visual: {
+      shadeColor: 'white',
+      shadeOpacity: 78,
+      textColor: '#2B3642',
+      accentColor: '#536D88',
+    },
+    updatedAt: 1700000000202,
+  },
+  {
+    id: 'sim_theme_cyber_terminal',
+    name: '深蓝星图终端',
+    description: '冷调靛蓝磨砂浮层与细亮线框，适合科幻/规则/攻略类卡',
+    css: `.sim-header, .sim-input-bar {
+  background: rgba(12, 18, 30, 0.88);
+  border-color: rgba(118, 165, 224, 0.25);
+  color: #E4EEF9;
+}
+.sim-slot-box, .sim-author-note {
+  background: rgba(16, 25, 42, 0.78);
+  border-color: rgba(118, 165, 224, 0.28);
+  border-radius: 14px;
+  color: #DDE9F7;
+}
+.sim-user-bubble {
+  background: rgba(44, 72, 112, 0.82);
+  border-color: rgba(132, 180, 240, 0.38);
+  color: #F2F7FF;
+  border-radius: 14px 14px 4px 14px;
+}`,
+    visual: {
+      shadeColor: 'black',
+      shadeOpacity: 62,
+      accentColor: '#76A5E0',
+    },
+    updatedAt: 1700000000203,
+  },
+];
+
+export function resolveStoryBeautifyVisual(
+  preset?: StoryBeautifyPreset | null
+): Required<StoryBeautifyVisualConfig> {
+  return {
+    wallpaperUrl: preset?.visual?.wallpaperUrl?.trim() ?? '',
+    wallpaperBlur: Math.max(0, Math.min(20, preset?.visual?.wallpaperBlur ?? 0)),
+    wallpaperOpacity: Math.max(15, Math.min(100, preset?.visual?.wallpaperOpacity ?? 80)),
+    cardBg: preset?.visual?.cardBg?.trim() ?? '',
+    cardText: preset?.visual?.cardText?.trim() ?? '',
+    userCardBg: preset?.visual?.userCardBg?.trim() ?? '',
+    userCardText: preset?.visual?.userCardText?.trim() ?? '',
+    borderColor: preset?.visual?.borderColor?.trim() ?? '',
+    accentColor: preset?.visual?.accentColor?.trim() ?? '',
+    cardRadius: Math.max(0, Math.min(28, preset?.visual?.cardRadius ?? 16)),
+    fontFamily: sanitizeFontFamilyValue(preset?.visual?.fontFamily),
+  };
+}
+
+export function resolveSimulatorThemeVisual(
+  preset?: SimulatorThemePreset | null
+): SimulatorThemeVisualConfig {
+  const v = preset?.visual ?? {};
+  return {
+    wallpaperUrl: v.wallpaperUrl?.trim() ?? '',
+    wallpaperBlur: typeof v.wallpaperBlur === 'number' ? Math.max(0, Math.min(24, v.wallpaperBlur)) : undefined,
+    wallpaperOpacity: typeof v.wallpaperOpacity === 'number' ? Math.max(15, Math.min(100, v.wallpaperOpacity)) : undefined,
+    shadeColor: v.shadeColor,
+    shadeOpacity: typeof v.shadeOpacity === 'number' ? Math.max(0, Math.min(100, v.shadeOpacity)) : undefined,
+    fontFamily: sanitizeFontFamilyValue(v.fontFamily),
+    textColor: v.textColor?.trim() ?? '',
+    mutedColor: v.mutedColor?.trim() ?? '',
+    accentColor: v.accentColor?.trim() ?? '',
+    headerBg: v.headerBg?.trim() ?? '',
+    inputBarBg: v.inputBarBg?.trim() ?? '',
+    userBubbleBg: v.userBubbleBg?.trim() ?? '',
+    userBubbleText: v.userBubbleText?.trim() ?? '',
+    cardBg: v.cardBg?.trim() ?? '',
+    cardBorder: v.cardBorder?.trim() ?? '',
+    cardRadius: typeof v.cardRadius === 'number' ? Math.max(0, Math.min(28, v.cardRadius)) : undefined,
+  };
+}
+
 export const GLOBAL_THEME_STARTER_CSS = `/* 仅作用于小手机内部（不影响外部网页） */
 .phone-status-bar {
   color: #2E3A46;
@@ -492,14 +843,39 @@ export const WIDGET_STARTER_CSS = `.widget-box {
 export function unwrapCssInput(raw: string): string {
   let text = raw.trim();
   if (!text) return '';
-  // Strip outer markdown code fences such as ```css ... ``` or ``` ... ```
-  const fenceMatch = text.match(/^```(?:css|scss|less|style)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
+  // Strip outer markdown code fences such as ```css ... ``` or ```html ... ```
+  const fenceMatch = text.match(/^```(?:css|scss|less|style|html|htm)?\s*\r?\n([\s\S]*?)\r?\n```\s*$/i);
   if (fenceMatch) {
     text = fenceMatch[1].trim();
   } else {
-    text = text.replace(/^```(?:css|scss|less|style)?\s*/i, '').replace(/```\s*$/i, '').trim();
+    text = text.replace(/^```(?:css|scss|less|style|html|htm)?\s*/i, '').replace(/```\s*$/i, '').trim();
   }
-  // Strip <style ...> and </style> wrappers if pasted from HTML/tutorials
+
+  // If HTML fragment/document contains <style> blocks or stylesheet <link>, extract ONLY CSS/link rules
+  // so surrounding <div>/<body> markup does not corrupt selectors.
+  const hasStyleTag = /<style\b[^>]*>[\s\S]*?<\/style>/i.test(text);
+  const hasStylesheetLink = /<link\b[^>]*href\s*=\s*["']https:\/\/[^"']+["'][^>]*>/i.test(text);
+  if (hasStyleTag || hasStylesheetLink) {
+    const parts: string[] = [];
+    const linkMatches = Array.from(
+      text.matchAll(/<link\b[^>]*rel\s*=\s*["']stylesheet["'][^>]*href\s*=\s*["'](https:\/\/[^"']+)["'][^>]*>/gi)
+    );
+    const linkMatchesAlt = Array.from(
+      text.matchAll(/<link\b[^>]*href\s*=\s*["'](https:\/\/[^"']+)["'][^>]*rel\s*=\s*["']stylesheet["'][^>]*>/gi)
+    );
+    for (const lm of [...linkMatches, ...linkMatchesAlt]) {
+      if (lm[1]) parts.push(`@import url("${lm[1].trim()}");`);
+    }
+    const styleMatches = Array.from(text.matchAll(/<style\b[^>]*>([\s\S]*?)<\/style>/gi));
+    for (const sm of styleMatches) {
+      if (sm[1]?.trim()) parts.push(sm[1].trim());
+    }
+    if (parts.length > 0) {
+      return parts.join('\n\n').trim();
+    }
+  }
+
+  // Strip stray <style> / </style> wrappers if pasted partially
   text = text.replace(/<style\b[^>]*>/gi, '').replace(/<\/style>/gi, '');
   return text.trim();
 }
@@ -709,20 +1085,248 @@ function splitSelectorsAtTopLevel(rawSelectors: string): string[] {
   return parts;
 }
 
+function stripCssAndLineComments(rawCss: string): string {
+  let out = '';
+  let quote: '"' | "'" | null = null;
+  let inBlockComment = false;
+  let inLineComment = false;
+  let parenDepth = 0;
+
+  for (let i = 0; i < rawCss.length; i += 1) {
+    const ch = rawCss[i];
+    const next = i + 1 < rawCss.length ? rawCss[i + 1] : '';
+    const prev = i > 0 ? rawCss[i - 1] : '';
+
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false;
+        i += 1;
+      }
+      continue;
+    }
+
+    if (inLineComment) {
+      if (ch === '\n' || ch === '\r') {
+        inLineComment = false;
+        out += ch;
+      }
+      continue;
+    }
+
+    if (quote) {
+      out += ch;
+      if (ch === quote && prev !== '\\') quote = null;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += ch;
+      continue;
+    }
+
+    if (ch === '(') {
+      parenDepth += 1;
+      out += ch;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      out += ch;
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      inBlockComment = true;
+      i += 1;
+      continue;
+    }
+
+    // Only strip // single-line comments when not inside url(...) or http:// / https://
+    if (ch === '/' && next === '/' && parenDepth === 0 && prev !== ':') {
+      inLineComment = true;
+      i += 1;
+      continue;
+    }
+
+    out += ch;
+  }
+
+  return out;
+}
+
+function splitTopLevelCssStatements(body: string): { declarations: string[]; nestedBlocks: Array<{ header: string; body: string }> } {
+  const declarations: string[] = [];
+  const nestedBlocks: Array<{ header: string; body: string }> = [];
+  let cursor = 0;
+  let parenDepth = 0;
+  let bracketDepth = 0;
+  let quote: '"' | "'" | null = null;
+  let segmentStart = 0;
+  const len = body.length;
+
+  while (cursor < len) {
+    const ch = body[cursor];
+    const prev = cursor > 0 ? body[cursor - 1] : '';
+
+    if (quote) {
+      if (ch === quote && prev !== '\\') quote = null;
+      cursor += 1;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      cursor += 1;
+      continue;
+    }
+    if (ch === '(') {
+      parenDepth += 1;
+      cursor += 1;
+      continue;
+    }
+    if (ch === ')') {
+      parenDepth = Math.max(0, parenDepth - 1);
+      cursor += 1;
+      continue;
+    }
+    if (ch === '[') {
+      bracketDepth += 1;
+      cursor += 1;
+      continue;
+    }
+    if (ch === ']') {
+      bracketDepth = Math.max(0, bracketDepth - 1);
+      cursor += 1;
+      continue;
+    }
+
+    if (parenDepth === 0 && bracketDepth === 0) {
+      if (ch === ';') {
+        const decl = body.slice(segmentStart, cursor).trim();
+        if (decl) declarations.push(decl);
+        segmentStart = cursor + 1;
+      } else if (ch === '{') {
+        const header = body.slice(segmentStart, cursor).trim();
+        let depth = 1;
+        let innerCursor = cursor + 1;
+        let innerQuote: '"' | "'" | null = null;
+        while (innerCursor < len && depth > 0) {
+          const ic = body[innerCursor];
+          const ip = innerCursor > 0 ? body[innerCursor - 1] : '';
+          if (innerQuote) {
+            if (ic === innerQuote && ip !== '\\') innerQuote = null;
+          } else if (ic === '"' || ic === "'") {
+            innerQuote = ic;
+          } else if (ic === '{') {
+            depth += 1;
+          } else if (ic === '}') {
+            depth -= 1;
+          }
+          innerCursor += 1;
+        }
+        const innerBody = depth === 0 ? body.slice(cursor + 1, innerCursor - 1) : '';
+        if (header && depth === 0) {
+          nestedBlocks.push({ header, body: innerBody });
+        }
+        cursor = innerCursor;
+        segmentStart = cursor;
+        continue;
+      }
+    }
+    cursor += 1;
+  }
+
+  const tail = body.slice(segmentStart).trim();
+  if (tail) declarations.push(tail);
+  return { declarations, nestedBlocks };
+}
+
+function combineNestedSelectors(parentSel: string, childSel: string): string {
+  const parents = splitSelectorsAtTopLevel(parentSel);
+  const children = splitSelectorsAtTopLevel(childSel);
+  const combined: string[] = [];
+  for (const p of parents) {
+    for (const c of children) {
+      if (c.includes('&')) {
+        combined.push(c.replace(/&/g, p));
+      } else {
+        combined.push(`${p} ${c}`);
+      }
+    }
+  }
+  return combined.join(', ');
+}
+
+function flattenNestedRule(selector: string, body: string, out: string[]) {
+  const { declarations, nestedBlocks } = splitTopLevelCssStatements(body);
+  if (declarations.length > 0) {
+    out.push(`${selector} {\n${declarations.join(';\n')};\n}`);
+  }
+  for (const child of nestedBlocks) {
+    const childLower = child.header.toLowerCase();
+    if (childLower.startsWith('@media') || childLower.startsWith('@supports')) {
+      const innerRules: string[] = [];
+      flattenNestedRule(selector, child.body, innerRules);
+      if (innerRules.length > 0) {
+        out.push(`${child.header} {\n${innerRules.join('\n')}\n}`);
+      }
+      continue;
+    }
+    if (child.header.startsWith('@')) continue;
+    const nextSelector = combineNestedSelectors(selector, child.header);
+    if (nextSelector) {
+      flattenNestedRule(nextSelector, child.body, out);
+    }
+  }
+}
+
+export function flattenNestedCssRules(cssText: string): string {
+  if (!cssText.trim()) return '';
+  const blocks = splitTopLevelCssStatements(cssText).nestedBlocks;
+  if (blocks.length === 0) return cssText;
+
+  const out: string[] = [];
+  for (const blk of blocks) {
+    const lower = blk.header.toLowerCase();
+    if (
+      lower.startsWith('@media') ||
+      lower.startsWith('@supports') ||
+      lower.startsWith('@layer')
+    ) {
+      const inner = flattenNestedCssRules(blk.body);
+      if (inner) out.push(`${blk.header} {\n${inner}\n}`);
+    } else if (blk.header.startsWith('@')) {
+      out.push(`${blk.header} {\n${blk.body}\n}`);
+    } else {
+      flattenNestedRule(blk.header, blk.body, out);
+    }
+  }
+  return out.join('\n');
+}
+
 function scopeSelector(rawSelectors: string, scopeSelectorRoot: string): string {
+  const isGlobalPhoneScope =
+    scopeSelectorRoot === '#mini-phone-shell' || scopeSelectorRoot === '#global-theme-preview-stage';
   return splitSelectorsAtTopLevel(rawSelectors)
     .map((sel) => {
       const s = sel.trim();
       if (!s) return '';
-      if (/^(:root|body|html|#app|\.app|#root|\.phone-shell|#mini-phone-shell|#chat-room-stage|#story-room-stage)$/i.test(s)) {
+      if (/^(:root|body|html|#app|\.app|#root|\.phone|\.phone-shell|\.phone-frame|\.phone-screen|\.mobile-shell|#mini-phone-shell|#chat-room-stage|#story-room-stage|#simulator-room-stage)$/i.test(s)) {
         return scopeSelectorRoot;
       }
-      const replaced = s.replace(
-        /^(:root|body|html|#app|\.app|#root|\.phone-shell|#mini-phone-shell|#chat-room-stage|#story-room-stage)(?=[\s.:#\[>+~]|$)/i,
+      let next = s.replace(
+        /^(:root|body|html|#app|\.app|#root|\.phone|\.phone-shell|\.phone-frame|\.phone-screen|\.mobile-shell|#mini-phone-shell|#chat-room-stage|#story-room-stage|#simulator-room-stage)(?=[\s.:#\[>+~]|$)/i,
         scopeSelectorRoot
       );
-      if (replaced.startsWith(scopeSelectorRoot)) return replaced;
-      return `${scopeSelectorRoot} ${replaced}`;
+      if (isGlobalPhoneScope) {
+        // Protect desktop app tile wrappers, ElasticSwitch toggles, and carousel dots from generic `button` styling
+        next = next.replace(
+          /(^|[\s>+~])button(?=$|[\s.:#\[>+~])/gi,
+          '$1button:not(.desktop-app-tile):not([role="switch"]):not(.mp-page-dot)'
+        );
+      }
+      if (next.startsWith(scopeSelectorRoot)) return next;
+      return `${scopeSelectorRoot} ${next}`;
     })
     .filter(Boolean)
     .join(', ');
@@ -737,9 +1341,9 @@ export function scopeCssStrictly(
   if (!unwrapped) return '';
   const allowSafeUrls = options?.allowSafeUrls ?? true;
 
-  const noComments = unwrapped.replace(/\/\*[\s\S]*?\*\//g, '');
+  const noComments = stripCssAndLineComments(unwrapped);
   const safeImports: string[] = [];
-  const cleaned = noComments
+  const cleanedWithoutAt = noComments
     .replace(/@import[^;]*;/gi, (match) => {
       if (allowSafeUrls && isSafeCssImportRule(match)) {
         safeImports.push(match.trim());
@@ -748,6 +1352,8 @@ export function scopeCssStrictly(
     })
     .replace(/@charset[^;]*;/gi, '')
     .replace(/@namespace[^;]*;/gi, '');
+
+  const cleaned = flattenNestedCssRules(cleanedWithoutAt);
 
   const output: string[] = [...safeImports];
   let i = 0;
@@ -1411,24 +2017,41 @@ export function mapMufySelectorsForStory(rawCss: string): string {
 export function mapSillyTavernSelectorsForGlobal(rawCss: string): string {
   const normalized = unwrapCssInput(rawCss);
   if (!normalized) return '';
-  if (!RAW_ST_CSS_DETECTOR_RE.test(normalized) && !/[.#]mufy_/i.test(normalized) && !PC_DRAWER_SELECTOR_RE.test(normalized)) {
-    return normalized;
+  let mapped = normalized;
+
+  if (
+    RAW_ST_CSS_DETECTOR_RE.test(mapped) ||
+    /[.#]mufy_/i.test(mapped) ||
+    PC_DRAWER_SELECTOR_RE.test(mapped)
+  ) {
+    // Map common SillyTavern / Mufy global selectors onto mini-phone equivalents and tag PC-only drawer selectors for skipping
+    mapped = mapped
+      .replace(
+        /(?:#left-nav-panel|#right-nav-panel|#WorldInfo|#rm_extensions_block|#extensions_settings|#rm_api_block|#user-settings-block|#ai-config-button|#drawer-content|#movingDivs|#expression-holder|#character_popup|#shadow_popup|#dialogue_popup|#select_chat_popup|#world_popup|#Backgrounds|#HotSwapWrapper|#completion_prompt_manager|#openai_settings|#qr--[^,\s{]*|\.drawer-content|\.drawer-icon|\.online_status|\.select2[^,\s{]*|\.standoutHeader|\.inline-drawer-header|\.popup[^,\s{]*|\.range-block|\.character_select|\.bogus_folder_select|\.avatar-container|\.bg_example|\.swipe_left|\.swipeRightBlock|\.swipes-counter|\.mesAvatarWrapper|\.mesIDDisplay|\.mes_timer|\.tokenCounterDisplay|\.mes_ghost|\.mes_buttons|\.mes_edit_buttons|\.extraMesButtons)\b/gi,
+        '__mp_pc_ignored__'
+      )
+      .replace(/(?:#bg1|#bg2|#bg_custom|#background_image|#sheld|#mufy_background_image)\b/gi, '#mini-phone-shell')
+      .replace(/#mufy_background_overlay\b/gi, '.phone-wallpaper-layer')
+      .replace(/#chat\b/gi, '.phone-main-viewport, .chat-message-list, .story-scroll-stage')
+      .replace(/(?:#top-bar|#top-settings-holder|#mufy_chat_header)\b/gi, '.phone-status-bar, .chat-header, .story-header')
+      .replace(/(?:#send_form|#form_sheld|#mufy_chat_input_container)\b/gi, '.phone-bottom-nav, .chat-input-bar, .story-input-bar')
+      .replace(/\.menu_button\b/gi, 'button')
+      .replace(/(?:div|\.mes)?\[is_user\s*=\s*["']?true["']?\]|\.mes\.user_mes|\.mufy_user_message_bubble\b/gi, '.chat-bubble-user, .story-card-user')
+      .replace(/(?:div|\.mes)?\[is_user\s*=\s*["']?false["']?\]|\.mes\.bot_mes|\.mufy_ai_message_bubble\b/gi, '.chat-bubble-char, .story-card-ai')
+      .replace(/(?:\.mes_block|\.mes|\.mufy_message_bubble)\b/gi, '.chat-bubble, .story-card');
   }
-  // Map common SillyTavern / Mufy global selectors onto mini-phone equivalents and tag PC-only drawer selectors for skipping
-  return normalized
-    .replace(
-      /(?:#left-nav-panel|#right-nav-panel|#WorldInfo|#rm_extensions_block|#extensions_settings|#rm_api_block|#user-settings-block|#ai-config-button|#drawer-content|#movingDivs|#expression-holder|#character_popup|#shadow_popup|#dialogue_popup|#select_chat_popup|#world_popup|#Backgrounds|#HotSwapWrapper|#completion_prompt_manager|#openai_settings|#qr--[^,\s{]*|\.drawer-content|\.drawer-icon|\.online_status|\.select2[^,\s{]*|\.standoutHeader|\.inline-drawer-header|\.popup[^,\s{]*|\.range-block|\.character_select|\.bogus_folder_select|\.avatar-container|\.bg_example|\.swipe_left|\.swipeRightBlock|\.swipes-counter|\.mesAvatarWrapper|\.mesIDDisplay|\.mes_timer|\.tokenCounterDisplay|\.mes_ghost|\.mes_buttons|\.mes_edit_buttons|\.extraMesButtons)\b/gi,
-      '__mp_pc_ignored__'
-    )
-    .replace(/(?:#bg1|#bg2|#bg_custom|#background_image|#sheld|#mufy_background_image)\b/gi, '#mini-phone-shell')
-    .replace(/#mufy_background_overlay\b/gi, '.phone-wallpaper-layer')
-    .replace(/#chat\b/gi, '.phone-main-viewport, .chat-message-list, .story-scroll-stage')
-    .replace(/(?:#top-bar|#top-settings-holder|#mufy_chat_header)\b/gi, '.phone-status-bar, .chat-header, .story-header')
-    .replace(/(?:#send_form|#form_sheld|#mufy_chat_input_container)\b/gi, '.phone-bottom-nav, .chat-input-bar, .story-input-bar')
-    .replace(/\.menu_button\b/gi, 'button')
-    .replace(/(?:div|\.mes)?\[is_user\s*=\s*["']?true["']?\]|\.mes\.user_mes|\.mufy_user_message_bubble\b/gi, '.chat-bubble-user, .story-card-user')
-    .replace(/(?:div|\.mes)?\[is_user\s*=\s*["']?false["']?\]|\.mes\.bot_mes|\.mufy_ai_message_bubble\b/gi, '.chat-bubble-char, .story-card-ai')
-    .replace(/(?:\.mes_block|\.mes|\.mufy_message_bubble)\b/gi, '.chat-bubble, .story-card');
+
+  // Map common tutorial / mini-phone community CSS class aliases onto actual DOM selectors
+  return mapped
+    .replace(/\.(?:phone-wallpaper|wallpaper-layer|wallpaper)\b/gi, '.phone-wallpaper-layer')
+    .replace(/\.(?:screen-body|main-content|phone-viewport|phone-content)\b/gi, '.phone-main-viewport')
+    .replace(/\.(?:status-bar|statusbar|phone-header)\b/gi, '.phone-status-bar')
+    .replace(/\.(?:dock|bottom-bar|bottom-nav|tab-bar|nav-bar)\b/gi, '.phone-bottom-nav, .phone-bottom-nav-circle')
+    .replace(/\.(?:app-icon|icon-box|home-icon|desktop-icon|icon-frame)\b/gi, '.desktop-app-icon')
+    .replace(/\.(?:app-name|app-label|icon-label|icon-title)\b/gi, '.desktop-app-label')
+    .replace(/\.(?:widget-card|desktop-widget)\b/gi, '.desktop-widget-card')
+    .replace(/\.(?:surface-card|glass-card|theme-card|card|panel)\b/gi, '[class*="bg-theme-surface"]')
+    .replace(/\.(?:btn|button)\b/gi, 'button');
 }
 
 export function scopeStoryMufyCss(
@@ -1450,6 +2073,33 @@ export function scopeChatCss(
 ): string {
   if (!rawCss.trim()) return '';
   let normalized = rawCss;
+  if (RAW_ST_CSS_DETECTOR_RE.test(normalized)) {
+    const distilled = distillSillyTavernCustomCss(normalized, new Map());
+    normalized = buildDistilledChatAndStoryCss(distilled);
+  }
+  return scopeCssStrictly(normalized, scopeSelectorRoot, { allowSafeUrls: true });
+}
+
+export function mapSimulatorSelectors(rawCss: string): string {
+  const normalized = unwrapCssInput(rawCss);
+  if (!normalized) return '';
+  return normalized
+    .replace(/(?:#mufy_chat_header|#top-bar)\b/gi, '.sim-header')
+    .replace(/(?:#mufy_chat_input_container|#send_form)\b/gi, '.sim-input-bar')
+    .replace(/\.mufy_user_message_bubble\b/gi, '.sim-user-bubble')
+    .replace(/\.mufy_ai_message_bubble\b/gi, '.sim-ai-turn')
+    .replace(/\.mufy_message_bubble\b/gi, '.sim-slot-box')
+    .replace(/\.(?:header|topbar)\b/gi, '.sim-header')
+    .replace(/\.(?:feed|narrative|messages)\b/gi, '.sim-feed')
+    .replace(/\.(?:card|panel|box)\b/gi, '.sim-slot-box');
+}
+
+export function scopeSimulatorCss(
+  rawCss: string,
+  scopeSelectorRoot = '#simulator-room-stage'
+): string {
+  if (!rawCss.trim()) return '';
+  let normalized = mapSimulatorSelectors(rawCss);
   if (RAW_ST_CSS_DETECTOR_RE.test(normalized)) {
     const distilled = distillSillyTavernCustomCss(normalized, new Map());
     normalized = buildDistilledChatAndStoryCss(distilled);
@@ -2233,5 +2883,891 @@ ${runtimeScript}
 </body>
 </html>`;
 }
+
+// ==========================================
+// 多格式全局美化编译器（CSS / SCSS / HTML<style> / JSON / 键值配置 / 渐变 / SVG）
+// ==========================================
+
+export type GlobalBeautifyFormat =
+  | 'empty'
+  | 'css'
+  | 'scss'
+  | 'html_style'
+  | 'json'
+  | 'kv_config'
+  | 'gradient'
+  | 'svg_bg';
+
+export interface CompiledGlobalBeautifyResult {
+  format: GlobalBeautifyFormat;
+  formatLabel: string;
+  palette: ThemePaletteTokens;
+  visual: Required<GlobalThemeVisualConfig>;
+  wallpaperUrl: string;
+  scopedCss: string;
+  userScopedCss: string;
+  ruleCount: number;
+  hasTokenOverrides: boolean;
+  palettePatch: Partial<ThemePaletteTokens>;
+  visualPatch: Partial<GlobalThemeVisualConfig>;
+  wallpaperPatch?: string;
+  warning: string;
+}
+
+const GLOBAL_FORMAT_LABELS: Record<GlobalBeautifyFormat, string> = {
+  empty: '未填写代码',
+  css: '标准 CSS',
+  scss: 'SCSS 嵌套样式',
+  html_style: 'HTML 内嵌样式',
+  json: 'JSON 主题配置',
+  kv_config: '键值配置清单',
+  gradient: 'CSS 渐变背景',
+  svg_bg: 'SVG 矢量壁纸',
+};
+
+function sanitizeSvgToSafeDataUri(rawSvg: string): string {
+  const trimmed = rawSvg.trim();
+  if (!/^<svg\b[\s\S]*<\/svg>$/i.test(trimmed)) return '';
+  if (/<script\b|<foreignObject\b|\bon[a-z]+\s*=|javascript:|vbscript:/i.test(trimmed)) {
+    return '';
+  }
+  return `data:image/svg+xml;utf8,${encodeURIComponent(trimmed)}`;
+}
+
+function normalizeColorString(raw: string): string {
+  const parsed = parseCssColor(raw.trim());
+  if (!parsed) return '';
+  return formatRgba(parsed);
+}
+
+function coercePaletteWithAutoContrast(
+  basePalette: ThemePaletteTokens,
+  patch: Partial<ThemePaletteTokens>
+): ThemePaletteTokens {
+  const merged: ThemePaletteTokens = {
+    ...basePalette,
+    ...patch,
+  };
+
+  const bgParsed = parseCssColor(merged.bg);
+  if (bgParsed) {
+    const bgDark = isDarkColor(bgParsed);
+    if (!patch.outer) {
+      merged.outer = formatHex(
+        mixColors(
+          bgParsed,
+          bgDark ? { r: 10, g: 12, b: 18, a: 1 } : { r: 224, g: 222, b: 215, a: 1 },
+          0.32
+        )
+      );
+    }
+    if (!patch.surface) {
+      merged.surface = formatHex(
+        mixColors(
+          bgParsed,
+          bgDark ? { r: 255, g: 255, b: 255, a: 1 } : { r: 255, g: 255, b: 255, a: 1 },
+          bgDark ? 0.06 : 0.45
+        )
+      );
+    }
+    if (!patch.surfaceSoft) {
+      merged.surfaceSoft = formatHex(
+        mixColors(
+          bgParsed,
+          bgDark ? { r: 255, g: 255, b: 255, a: 1 } : { r: 210, g: 205, b: 196, a: 1 },
+          bgDark ? 0.09 : 0.14
+        )
+      );
+    }
+    if (!patch.surfaceMuted) {
+      merged.surfaceMuted = formatHex(
+        mixColors(
+          bgParsed,
+          bgDark ? { r: 255, g: 255, b: 255, a: 1 } : { r: 196, g: 190, b: 180, a: 1 },
+          bgDark ? 0.13 : 0.22
+        )
+      );
+    }
+    if (!patch.ink) {
+      const curInk = parseCssColor(merged.ink);
+      if (!curInk || isDarkColor(curInk) === bgDark) {
+        merged.ink = bgDark ? '#EEF2F7' : '#2E3A46';
+      }
+    }
+    if (!patch.inkMuted) {
+      const inkParsed = parseCssColor(merged.ink) ?? (bgDark ? { r: 238, g: 242, b: 247, a: 1 } : { r: 46, g: 58, b: 70, a: 1 });
+      merged.inkMuted = formatHex(mixColors(inkParsed, bgParsed, 0.36));
+    }
+    if (!patch.border) {
+      const inkParsed = parseCssColor(merged.ink) ?? { r: 120, g: 130, b: 145, a: 1 };
+      merged.border = formatHex(mixColors(bgParsed, inkParsed, bgDark ? 0.18 : 0.14));
+    }
+  }
+
+  if (patch.accent) {
+    const accentParsed = parseCssColor(patch.accent);
+    const surfaceParsed = parseCssColor(merged.surface) ?? { r: 250, g: 250, b: 250, a: 1 };
+    const borderParsed = parseCssColor(merged.border) ?? { r: 215, g: 215, b: 215, a: 1 };
+    if (accentParsed) {
+      if (!patch.accentDeep) {
+        const darkAccent = isDarkColor(accentParsed);
+        merged.accentDeep = formatHex(
+          mixColors(
+            accentParsed,
+            darkAccent ? { r: 255, g: 255, b: 255, a: 1 } : { r: 20, g: 28, b: 38, a: 1 },
+            0.28
+          )
+        );
+      }
+      if (!patch.accentBorder) {
+        merged.accentBorder = formatHex(mixColors(accentParsed, borderParsed, 0.45));
+      }
+      if (!patch.tint) {
+        merged.tint = formatHex(mixColors(surfaceParsed, accentParsed, 0.14));
+      }
+      if (!patch.tintHover) {
+        merged.tintHover = formatHex(mixColors(surfaceParsed, accentParsed, 0.22));
+      }
+      if (!patch.onAccent) {
+        merged.onAccent = isDarkColor(accentParsed) ? '#F9F7F2' : '#1E2630';
+      }
+    }
+  }
+
+  return merged;
+}
+
+function mapButtonShapeKeyword(raw: string): GlobalButtonShapeStyle | undefined {
+  const s = raw.trim().toLowerCase();
+  if (/^(pill|full|round|capsule|胶囊|胶囊圆角|全圆角|全圆)$/.test(s)) return 'pill';
+  if (/^(soft|rounded|微圆|柔和|圆润)$/.test(s)) return 'soft';
+  if (/^(square|sharp|box|rect|方正|硬朗|直角|极简方框)$/.test(s)) return 'square';
+  if (/^(default|默认)$/.test(s)) return 'default';
+  return undefined;
+}
+
+function mapCardStyleKeyword(raw: string): GlobalCardSurfaceStyle | undefined {
+  const s = raw.trim().toLowerCase();
+  if (/^(glass|frosted|blur|玻璃|毛玻璃|磨砂)$/.test(s)) return 'glass';
+  if (/^(flat|minimal|极简|扁平)$/.test(s)) return 'flat';
+  if (/^(sketch|outline|journal|hand|描边|手账|纸感)$/.test(s)) return 'sketch';
+  if (/^(default|默认)$/.test(s)) return 'default';
+  return undefined;
+}
+
+function mapIconStyleKeyword(raw: string): DesktopIconVisualStyle | undefined {
+  const s = raw.trim().toLowerCase();
+  if (/^(glass|frosted|玻璃|毛玻璃)$/.test(s)) return 'glass';
+  if (/^(outline|stroke|描边|线框)$/.test(s)) return 'outline';
+  if (/^(solid|fill|实色)$/.test(s)) return 'solid';
+  return undefined;
+}
+
+function mapFontKeyword(raw: string): string {
+  const s = raw.trim();
+  if (!s || /^(default|系统默认|默认)$/i.test(s)) return '';
+  if (/^(serif|宋体|衬线|优雅衬线)$/i.test(s)) {
+    return GLOBAL_FONT_PRESETS.find((p) => p.id === 'serif')?.value ?? '';
+  }
+  if (/^(round|rounded|圆体|温润圆体|黑体|sans)$/i.test(s)) {
+    return GLOBAL_FONT_PRESETS.find((p) => p.id === 'round')?.value ?? '';
+  }
+  if (/^(mono|monospace|等宽|极客等宽|代码)$/i.test(s)) {
+    return GLOBAL_FONT_PRESETS.find((p) => p.id === 'mono')?.value ?? '';
+  }
+  return sanitizeFontFamilyValue(s);
+}
+
+function parseKvConfigText(rawText: string): {
+  palettePatch: Partial<ThemePaletteTokens>;
+  visualPatch: Partial<GlobalThemeVisualConfig>;
+  wallpaperPatch?: string;
+  extraCssRules: string[];
+  matchedCount: number;
+} {
+  const palettePatch: Partial<ThemePaletteTokens> = {};
+  const visualPatch: Partial<GlobalThemeVisualConfig> = {};
+  let wallpaperPatch: string | undefined;
+  const extraCssRules: string[] = [];
+  let matchedCount = 0;
+
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const cleanedLine = rawLine.trim().replace(/^[-*•]\s*/, '');
+    if (!cleanedLine || cleanedLine.startsWith('#') || cleanedLine.startsWith('//')) continue;
+
+    // Split on first : / ： / = (avoid breaking https:// in URLs)
+    const match = cleanedLine.match(/^([^:=：\n]+?)\s*(?:[=：]|:(?!\/\/))\s*(.+)$/);
+    if (!match) continue;
+
+    const rawKey = match[1].trim().replace(/^["']|["']$/g, '').toLowerCase();
+    const rawVal = match[2].trim().replace(/[,;]\s*$/, '').replace(/^["'](.*)["']$/, '$1').trim();
+    if (!rawKey || !rawVal) continue;
+
+    if (/^(bg|background|background-color|背景|背景色|背景颜色|底色)$/.test(rawKey)) {
+      if (isSafeCssGradient(rawVal)) {
+        visualPatch.backgroundGradient = rawVal;
+        matchedCount += 1;
+      } else {
+        const c = normalizeColorString(rawVal);
+        if (c) {
+          palettePatch.bg = c;
+          matchedCount += 1;
+        }
+      }
+      continue;
+    }
+
+    if (/^(outer|outer-bg|外框|外框颜色|外框背景)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.outer = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(surface|card|card-bg|card-background|卡片|卡片背景|卡片颜色|面板背景)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.surface = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(surfacesoft|surface-soft|次级背景|浅色背景)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.surfaceSoft = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(accent|primary|theme-color|主题色|主色|点缀色|强调色)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.accent = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(accentdeep|accent-deep|深强调色|深主色)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.accentDeep = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(ink|text|text-color|color|文字|文字颜色|字体颜色|正文色)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.ink = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(inkmuted|ink-muted|muted|次要文字|辅助文字|副标题色)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.inkMuted = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(border|border-color|边框|边框颜色|描边色)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.border = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(onaccent|on-accent|按钮文字|按钮字色)$/.test(rawKey)) {
+      const c = normalizeColorString(rawVal);
+      if (c) {
+        palettePatch.onAccent = c;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(gradient|backgroundgradient|background-gradient|渐变|渐变背景|背景渐变)$/.test(rawKey)) {
+      if (isSafeCssGradient(rawVal)) {
+        visualPatch.backgroundGradient = rawVal;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(wallpaper|wallpaperurl|wallpaper-url|壁纸|桌面壁纸|背景图)$/.test(rawKey)) {
+      if (isSafeMediaUrl(rawVal)) {
+        wallpaperPatch = rawVal;
+        matchedCount += 1;
+      } else {
+        const svgUri = sanitizeSvgToSafeDataUri(rawVal);
+        if (svgUri) {
+          wallpaperPatch = svgUri;
+          matchedCount += 1;
+        }
+      }
+      continue;
+    }
+
+    if (/^(wallpaperblur|wallpaper-blur|blur|壁纸模糊|模糊)$/.test(rawKey)) {
+      const n = Number.parseFloat(rawVal);
+      if (Number.isFinite(n)) {
+        visualPatch.wallpaperBlur = Math.max(0, Math.min(20, Math.round(n)));
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(wallpaperopacity|wallpaper-opacity|壁纸透明度|透明度)$/.test(rawKey)) {
+      const n = Number.parseFloat(rawVal);
+      if (Number.isFinite(n)) {
+        visualPatch.wallpaperOpacity = Math.max(15, Math.min(100, Math.round(n)));
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(wallpapermaskopacity|mask|柔雾遮罩|遮罩)$/.test(rawKey)) {
+      const n = Number.parseFloat(rawVal);
+      if (Number.isFinite(n)) {
+        visualPatch.wallpaperMaskOpacity = Math.max(0, Math.min(80, Math.round(n)));
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(buttonshape|button-shape|btn-shape|button|按钮形状|按钮风格|按钮样式)$/.test(rawKey)) {
+      const mapped = mapButtonShapeKeyword(rawVal);
+      if (mapped) {
+        visualPatch.buttonShape = mapped;
+        matchedCount += 1;
+      } else if (/^\d+(?:\.\d+)?(?:px|rem)?$/i.test(rawVal)) {
+        extraCssRules.push(
+          `button:not(.desktop-app-tile):not([role="switch"]):not(.mp-page-dot) { border-radius: ${rawVal}; }`
+        );
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(buttonradius|button-radius|btn-radius|按钮圆角)$/.test(rawKey)) {
+      const n = Number.parseFloat(rawVal);
+      if (Number.isFinite(n)) {
+        const px = Math.max(0, Math.min(999, Math.round(n)));
+        extraCssRules.push(
+          `button:not(.desktop-app-tile):not([role="switch"]):not(.mp-page-dot) { border-radius: ${px}px; }`
+        );
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(cardstyle|card-style|卡片质感|卡片风格|卡片样式)$/.test(rawKey)) {
+      const mapped = mapCardStyleKeyword(rawVal);
+      if (mapped) {
+        visualPatch.cardStyle = mapped;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(cardradius|card-radius|border-radius|卡片圆角|全局圆角)$/.test(rawKey)) {
+      const n = Number.parseFloat(rawVal);
+      if (Number.isFinite(n)) {
+        const px = Math.max(0, Math.min(32, Math.round(n)));
+        extraCssRules.push(`[class*="bg-theme-surface"] { border-radius: ${px}px; }`);
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(iconstyle|icon-style|图标风格|图标质感)$/.test(rawKey)) {
+      const mapped = mapIconStyleKeyword(rawVal);
+      if (mapped) {
+        visualPatch.iconStyle = mapped;
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(iconradius|icon-radius|图标圆角)$/.test(rawKey)) {
+      const n = Number.parseFloat(rawVal);
+      if (Number.isFinite(n)) {
+        visualPatch.iconRadius = Math.max(0, Math.min(22, Math.round(n)));
+        matchedCount += 1;
+      }
+      continue;
+    }
+
+    if (/^(font|fontfamily|font-family|全局字体|字体)$/.test(rawKey)) {
+      const f = mapFontKeyword(rawVal);
+      if (f || /^(default|默认|系统默认)$/i.test(rawVal)) {
+        visualPatch.fontFamily = f;
+        matchedCount += 1;
+      }
+      continue;
+    }
+  }
+
+  return { palettePatch, visualPatch, wallpaperPatch, extraCssRules, matchedCount };
+}
+
+function extractCssRootAndBodyTokens(rawCss: string): {
+  palettePatch: Partial<ThemePaletteTokens>;
+  visualPatch: Partial<GlobalThemeVisualConfig>;
+} {
+  const palettePatch: Partial<ThemePaletteTokens> = {};
+  const visualPatch: Partial<GlobalThemeVisualConfig> = {};
+  const cleaned = stripCssAndLineComments(unwrapCssInput(rawCss));
+  const { rules } = parseTopLevelCssRules(flattenNestedCssRules(cleaned));
+
+  for (const rule of rules) {
+    const isRootOrBody = /(?:^|,)\s*(?::root|body|html|#mini-phone-shell|\.phone|\.phone-shell|\.phone-screen)\s*(?:,|$)/i.test(
+      rule.selector
+    );
+    if (!isRootOrBody) continue;
+
+    for (const part of splitDeclarationsSafely(rule.body)) {
+      const idx = part.indexOf(':');
+      if (idx <= 0) continue;
+      const rawProp = part.slice(0, idx).trim();
+      const propLower = rawProp.toLowerCase();
+      const rawVal = stripCssImportant(part.slice(idx + 1));
+      if (!rawVal) continue;
+
+      if (propLower === '--theme-bg' || propLower === '--bg-color' || propLower === '--background') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.bg = c;
+      } else if (propLower === '--theme-outer') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.outer = c;
+      } else if (propLower === '--theme-surface' || propLower === '--card-bg' || propLower === '--surface-color') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.surface = c;
+      } else if (propLower === '--theme-surface-soft') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.surfaceSoft = c;
+      } else if (propLower === '--theme-surface-muted') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.surfaceMuted = c;
+      } else if (propLower === '--theme-accent' || propLower === '--accent-color' || propLower === '--primary-color' || propLower === '--primary') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.accent = c;
+      } else if (propLower === '--theme-accent-deep') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.accentDeep = c;
+      } else if (propLower === '--theme-ink' || propLower === '--text-color') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.ink = c;
+      } else if (propLower === '--theme-ink-muted') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.inkMuted = c;
+      } else if (propLower === '--theme-border' || propLower === '--border-color') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.border = c;
+      } else if (propLower === '--theme-on-accent') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.onAccent = c;
+      } else if (propLower === '--font-sans' || propLower === 'font-family') {
+        const f = sanitizeFontFamilyValue(rawVal);
+        if (f) visualPatch.fontFamily = f;
+      } else if (propLower === 'color') {
+        const c = normalizeColorString(rawVal);
+        if (c) palettePatch.ink = c;
+      } else if (propLower === 'background' || propLower === 'background-color' || propLower === 'background-image') {
+        if (isSafeCssGradient(rawVal)) {
+          visualPatch.backgroundGradient = rawVal;
+        } else if (!/url\(/i.test(rawVal)) {
+          const c = normalizeColorString(rawVal);
+          if (c) palettePatch.bg = c;
+        }
+      }
+    }
+  }
+
+  return { palettePatch, visualPatch };
+}
+
+function buildGlobalVisualBaseCss(
+  visual: Required<GlobalThemeVisualConfig>,
+  palette: ThemePaletteTokens,
+  scopeSelectorRoot: string
+): string {
+  const rules: string[] = [];
+
+  if (visual.fontFamily) {
+    rules.push(
+      `${scopeSelectorRoot}, ${scopeSelectorRoot} input, ${scopeSelectorRoot} textarea, ${scopeSelectorRoot} select, ${scopeSelectorRoot} button { font-family: ${visual.fontFamily}; }`
+    );
+  }
+
+  // Desktop icon styling (rendered BEFORE user CSS so custom CSS can freely override it)
+  const iconDecls: string[] = [];
+  if (visual.iconRadius !== 18) {
+    iconDecls.push(`border-radius: ${visual.iconRadius}px`);
+  }
+  if (visual.iconBorderColor) {
+    iconDecls.push(`border-color: ${visual.iconBorderColor}`);
+  }
+  if (visual.iconShadowCss) {
+    iconDecls.push(`box-shadow: ${visual.iconShadowCss}`);
+  }
+  if (iconDecls.length > 0) {
+    rules.push(`${scopeSelectorRoot} .desktop-app-icon { ${iconDecls.join('; ')}; }`);
+  }
+
+  if (visual.iconBgColor) {
+    const c = parseCssColor(visual.iconBgColor);
+    const dark = c ? isDarkColor(c) : false;
+    const iconBgDecls = [
+      `background: ${visual.iconBgColor}`,
+      `color: ${dark ? '#F4F6F9' : palette.accentDeep}`,
+    ];
+    if ((c && c.a < 0.96) || visual.iconStyle === 'glass') {
+      iconBgDecls.push('backdrop-filter: blur(10px)', '-webkit-backdrop-filter: blur(10px)');
+    }
+    rules.push(
+      `${scopeSelectorRoot} .desktop-app-icon:not(.desktop-app-icon-has-photo) { ${iconBgDecls.join('; ')}; }`
+    );
+  }
+
+  if (visual.buttonShape === 'pill') {
+    rules.push(
+      `${scopeSelectorRoot} button:not(.desktop-app-tile):not([role="switch"]):not(.mp-page-dot):not(.phone-bottom-nav-circle) { border-radius: 9999px; }`
+    );
+  } else if (visual.buttonShape === 'soft') {
+    rules.push(
+      `${scopeSelectorRoot} button:not(.desktop-app-tile):not([role="switch"]):not(.mp-page-dot):not(.phone-bottom-nav-circle) { border-radius: 10px; }`
+    );
+  } else if (visual.buttonShape === 'square') {
+    rules.push(
+      `${scopeSelectorRoot} button:not(.desktop-app-tile):not([role="switch"]):not(.mp-page-dot):not(.phone-bottom-nav-circle) { border-radius: 4px; }`
+    );
+  }
+
+  if (visual.cardStyle === 'glass') {
+    const surfaceParsed = parseCssColor(palette.surface) ?? { r: 252, g: 251, b: 248, a: 1 };
+    const glassBg = `rgba(${surfaceParsed.r}, ${surfaceParsed.g}, ${surfaceParsed.b}, 0.72)`;
+    rules.push(
+      `${scopeSelectorRoot} [class*="bg-theme-surface"], ${scopeSelectorRoot} .phone-bottom-nav { background-color: ${glassBg}; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }`
+    );
+  } else if (visual.cardStyle === 'flat') {
+    rules.push(
+      `${scopeSelectorRoot} [class*="bg-theme-surface"] { box-shadow: none; }`
+    );
+  } else if (visual.cardStyle === 'sketch') {
+    rules.push(
+      `${scopeSelectorRoot} [class*="bg-theme-surface"] { border-width: 1.5px; box-shadow: 2px 3px 0 ${palette.border}; }`
+    );
+  }
+
+  return rules.join('\n');
+}
+
+export function compileGlobalBeautifyTheme(
+  theme: GlobalThemePreset | null | undefined,
+  scopeSelectorRoot = '#mini-phone-shell'
+): CompiledGlobalBeautifyResult {
+  const basePalette = resolveThemePalette(theme);
+  const baseVisual = resolveGlobalVisual(theme);
+  const baseWallpaper = theme?.wallpaperUrl?.trim() ?? '';
+  const rawInput = theme?.css?.trim() ?? '';
+
+  if (!rawInput) {
+    const visualCss = buildGlobalVisualBaseCss(baseVisual, basePalette, scopeSelectorRoot);
+    return {
+      format: 'empty',
+      formatLabel: GLOBAL_FORMAT_LABELS.empty,
+      palette: basePalette,
+      visual: baseVisual,
+      wallpaperUrl: baseWallpaper,
+      scopedCss: visualCss,
+      userScopedCss: '',
+      ruleCount: 0,
+      hasTokenOverrides: false,
+      palettePatch: {},
+      visualPatch: {},
+      warning: '',
+    };
+  }
+
+  // Strip optional markdown code fences before format detection
+  const fenceStripped = rawInput
+    .replace(/^```(?:css|scss|less|style|html|htm|json|yaml|yml|svg|txt)?\s*\r?\n?/i, '')
+    .replace(/\r?\n?```\s*$/i, '')
+    .trim();
+
+  // 1. Standalone SVG pattern/illustration
+  if (/^<svg\b[\s\S]*<\/svg>$/i.test(fenceStripped)) {
+    const svgUri = sanitizeSvgToSafeDataUri(fenceStripped);
+    const nextWallpaper = svgUri || baseWallpaper;
+    const visualCss = buildGlobalVisualBaseCss(baseVisual, basePalette, scopeSelectorRoot);
+    return {
+      format: 'svg_bg',
+      formatLabel: GLOBAL_FORMAT_LABELS.svg_bg,
+      palette: basePalette,
+      visual: baseVisual,
+      wallpaperUrl: nextWallpaper,
+      scopedCss: visualCss,
+      userScopedCss: '',
+      ruleCount: svgUri ? 1 : 0,
+      hasTokenOverrides: Boolean(svgUri),
+      palettePatch: {},
+      visualPatch: {},
+      wallpaperPatch: svgUri || undefined,
+      warning: svgUri ? '' : 'SVG 内容含不安全脚本属性，已拦截',
+    };
+  }
+
+  // 2. Standalone CSS Gradient expression
+  if (!fenceStripped.includes('{') && !fenceStripped.includes('\n') && isSafeCssGradient(fenceStripped)) {
+    const visualPatch: Partial<GlobalThemeVisualConfig> = { backgroundGradient: fenceStripped };
+    const mergedVisual = { ...baseVisual, ...visualPatch };
+    const visualCss = buildGlobalVisualBaseCss(mergedVisual, basePalette, scopeSelectorRoot);
+    return {
+      format: 'gradient',
+      formatLabel: GLOBAL_FORMAT_LABELS.gradient,
+      palette: basePalette,
+      visual: mergedVisual,
+      wallpaperUrl: baseWallpaper,
+      scopedCss: visualCss,
+      userScopedCss: '',
+      ruleCount: 1,
+      hasTokenOverrides: true,
+      palettePatch: {},
+      visualPatch,
+      warning: '',
+    };
+  }
+
+  // 3. JSON Theme Pack / SillyTavern JSON / Token JSON
+  if (fenceStripped.startsWith('{') && fenceStripped.endsWith('}')) {
+    try {
+      const obj = JSON.parse(fenceStripped) as Record<string, unknown>;
+      if (obj && typeof obj === 'object' && !Array.isArray(obj)) {
+        if (detectSillyTavernThemeJson(obj)) {
+          const converted = convertSillyTavernThemeToPresets(obj, (p) => `${p}_preview`);
+          const stPalette = converted.globalTheme.palette ?? basePalette;
+          const stVisual = resolveGlobalVisual(converted.globalTheme);
+          const stWallpaper = converted.globalTheme.wallpaperUrl || baseWallpaper;
+          const stCss = scopeCssStrictly(
+            mapSillyTavernSelectorsForGlobal(converted.chatTheme.css || ''),
+            scopeSelectorRoot,
+            { allowSafeUrls: true }
+          );
+          const visualCss = buildGlobalVisualBaseCss(stVisual, stPalette, scopeSelectorRoot);
+          return {
+            format: 'json',
+            formatLabel: '酒馆主题 JSON',
+            palette: stPalette,
+            visual: stVisual,
+            wallpaperUrl: stWallpaper,
+            scopedCss: [visualCss, stCss].filter(Boolean).join('\n'),
+            userScopedCss: stCss,
+            ruleCount: 1 + stCss.split('{').length - 1,
+            hasTokenOverrides: true,
+            palettePatch: stPalette,
+            visualPatch: stVisual,
+            wallpaperPatch: converted.globalTheme.wallpaperUrl || undefined,
+            warning: '',
+          };
+        }
+
+        const palettePatch: Partial<ThemePaletteTokens> = {};
+        const visualPatch: Partial<GlobalThemeVisualConfig> = {};
+        let wallpaperPatch: string | undefined;
+
+        const rawPalette =
+          obj.palette && typeof obj.palette === 'object'
+            ? (obj.palette as Record<string, unknown>)
+            : obj;
+        const tokenMap: Array<[keyof ThemePaletteTokens, string[]]> = [
+          ['outer', ['outer', 'outerBg']],
+          ['bg', ['bg', 'background', 'bgColor']],
+          ['surface', ['surface', 'cardBg', 'card']],
+          ['surfaceSoft', ['surfaceSoft', 'surface_soft']],
+          ['surfaceMuted', ['surfaceMuted', 'surface_muted']],
+          ['tint', ['tint']],
+          ['tintHover', ['tintHover', 'tint_hover']],
+          ['border', ['border', 'borderColor']],
+          ['accent', ['accent', 'primary', 'themeColor']],
+          ['accentDeep', ['accentDeep', 'accent_deep']],
+          ['accentBorder', ['accentBorder', 'accent_border']],
+          ['ink', ['ink', 'text', 'textColor', 'color']],
+          ['inkMuted', ['inkMuted', 'ink_muted', 'muted']],
+          ['onAccent', ['onAccent', 'on_accent']],
+        ];
+        for (const [targetKey, aliases] of tokenMap) {
+          for (const alias of aliases) {
+            const val = rawPalette[alias];
+            if (typeof val === 'string') {
+              const c = normalizeColorString(val);
+              if (c) {
+                palettePatch[targetKey] = c;
+                break;
+              }
+            }
+          }
+        }
+
+        const rawVisual =
+          obj.visual && typeof obj.visual === 'object'
+            ? (obj.visual as Record<string, unknown>)
+            : obj;
+        if (typeof rawVisual.iconStyle === 'string') {
+          const k = mapIconStyleKeyword(rawVisual.iconStyle);
+          if (k) visualPatch.iconStyle = k;
+        }
+        if (typeof rawVisual.buttonShape === 'string') {
+          const b = mapButtonShapeKeyword(rawVisual.buttonShape);
+          if (b) visualPatch.buttonShape = b;
+        }
+        if (typeof rawVisual.cardStyle === 'string') {
+          const cs = mapCardStyleKeyword(rawVisual.cardStyle);
+          if (cs) visualPatch.cardStyle = cs;
+        }
+        if (typeof rawVisual.iconRadius === 'number' && Number.isFinite(rawVisual.iconRadius)) {
+          visualPatch.iconRadius = Math.max(0, Math.min(22, Math.round(rawVisual.iconRadius)));
+        }
+        const gradCandidate = rawVisual.backgroundGradient ?? rawVisual.gradient ?? obj.gradient;
+        if (typeof gradCandidate === 'string' && isSafeCssGradient(gradCandidate)) {
+          visualPatch.backgroundGradient = gradCandidate;
+        }
+        const fontCandidate = rawVisual.fontFamily ?? rawVisual.font ?? obj.font;
+        if (typeof fontCandidate === 'string') {
+          visualPatch.fontFamily = mapFontKeyword(fontCandidate);
+        }
+        const wpCandidate = obj.wallpaperUrl ?? obj.wallpaper ?? rawVisual.wallpaperUrl;
+        if (typeof wpCandidate === 'string' && isSafeMediaUrl(wpCandidate)) {
+          wallpaperPatch = wpCandidate.trim();
+        }
+
+        const extraCssRaw = typeof obj.css === 'string' ? obj.css : '';
+        const extraScoped = extraCssRaw.trim()
+          ? scopeCssStrictly(mapSillyTavernSelectorsForGlobal(extraCssRaw), scopeSelectorRoot, {
+              allowSafeUrls: true,
+            })
+          : '';
+
+        const mergedPalette = coercePaletteWithAutoContrast(basePalette, palettePatch);
+        const mergedVisual = { ...baseVisual, ...visualPatch };
+        const visualCss = buildGlobalVisualBaseCss(mergedVisual, mergedPalette, scopeSelectorRoot);
+        const ruleCount =
+          Object.keys(palettePatch).length +
+          Object.keys(visualPatch).length +
+          (wallpaperPatch ? 1 : 0) +
+          (extraScoped ? Math.max(1, extraScoped.split('{').length - 1) : 0);
+
+        return {
+          format: 'json',
+          formatLabel: GLOBAL_FORMAT_LABELS.json,
+          palette: mergedPalette,
+          visual: mergedVisual,
+          wallpaperUrl: wallpaperPatch ?? baseWallpaper,
+          scopedCss: [visualCss, extraScoped].filter(Boolean).join('\n'),
+          userScopedCss: extraScoped,
+          ruleCount,
+          hasTokenOverrides: ruleCount > 0,
+          palettePatch,
+          visualPatch,
+          wallpaperPatch,
+          warning: ruleCount > 0 ? '' : 'JSON 解析成功，但未发现可识别的配色或视觉字段',
+        };
+      }
+    } catch {
+      // Fall through if not valid JSON
+    }
+  }
+
+  // 4. Key-Value / YAML Config Format (no CSS braces `{` `}`)
+  const hasCssBraces = /\{[\s\S]*\}/.test(fenceStripped);
+  const hasStyleTag = /<style\b[^>]*>[\s\S]*?<\/style>/i.test(rawInput);
+  if (!hasCssBraces && !hasStyleTag) {
+    const kv = parseKvConfigText(fenceStripped);
+    if (kv.matchedCount > 0) {
+      const mergedPalette = coercePaletteWithAutoContrast(basePalette, kv.palettePatch);
+      const mergedVisual = { ...baseVisual, ...kv.visualPatch };
+      const visualCss = buildGlobalVisualBaseCss(mergedVisual, mergedPalette, scopeSelectorRoot);
+      const extraCss = kv.extraCssRules.length
+        ? scopeCssStrictly(kv.extraCssRules.join('\n'), scopeSelectorRoot, { allowSafeUrls: true })
+        : '';
+      return {
+        format: 'kv_config',
+        formatLabel: GLOBAL_FORMAT_LABELS.kv_config,
+        palette: mergedPalette,
+        visual: mergedVisual,
+        wallpaperUrl: kv.wallpaperPatch ?? baseWallpaper,
+        scopedCss: [visualCss, extraCss].filter(Boolean).join('\n'),
+        userScopedCss: extraCss,
+        ruleCount: kv.matchedCount,
+        hasTokenOverrides: true,
+        palettePatch: kv.palettePatch,
+        visualPatch: kv.visualPatch,
+        wallpaperPatch: kv.wallpaperPatch,
+        warning: '',
+      };
+    }
+  }
+
+  // 5. CSS / SCSS Nested CSS / HTML <style>
+  const unwrappedCss = unwrapCssInput(rawInput);
+  const hasNestedCss = (() => {
+    const cleaned = stripCssAndLineComments(unwrappedCss)
+      .replace(/@(?:media|supports|layer|keyframes|-webkit-keyframes)[^{]*\{[\s\S]*?\}/gi, '');
+    return /\{[^{}]*\{/.test(cleaned);
+  })();
+
+  const format: GlobalBeautifyFormat = hasStyleTag
+    ? 'html_style'
+    : hasNestedCss
+      ? 'scss'
+      : 'css';
+
+  const cssTokens = extractCssRootAndBodyTokens(rawInput);
+  const mergedPalette = coercePaletteWithAutoContrast(basePalette, cssTokens.palettePatch);
+  const mergedVisual = { ...baseVisual, ...cssTokens.visualPatch };
+  const visualCss = buildGlobalVisualBaseCss(mergedVisual, mergedPalette, scopeSelectorRoot);
+  const userScopedCss = scopeCssStrictly(
+    mapSillyTavernSelectorsForGlobal(rawInput),
+    scopeSelectorRoot,
+    { allowSafeUrls: true }
+  );
+  const ruleCount = userScopedCss
+    ? Math.max(1, (userScopedCss.match(/\{/g) || []).length)
+    : 0;
+
+  const hasTokenOverrides =
+    Object.keys(cssTokens.palettePatch).length > 0 || Object.keys(cssTokens.visualPatch).length > 0;
+
+  return {
+    format,
+    formatLabel: GLOBAL_FORMAT_LABELS[format],
+    palette: mergedPalette,
+    visual: mergedVisual,
+    wallpaperUrl: baseWallpaper,
+    scopedCss: [visualCss, userScopedCss].filter(Boolean).join('\n'),
+    userScopedCss,
+    ruleCount,
+    hasTokenOverrides,
+    palettePatch: cssTokens.palettePatch,
+    visualPatch: cssTokens.visualPatch,
+    warning:
+      ruleCount > 0 || hasTokenOverrides
+        ? ''
+        : '未识别到有效美化规则：支持 CSS / SCSS / <style> / JSON / 中文键值配置（如 背景颜色: #FFF5F8）',
+  };
+}
+
 
 

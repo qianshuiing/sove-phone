@@ -3,6 +3,9 @@ import type {
   AiSummarySettings,
   BrandIconId,
   CharacterProfile,
+  CharacterVariableDefinition,
+  CharacterVariableRuntimeStore,
+  CharacterVariableValue,
   ChatApiProfile,
   ChatMessage,
   ChatMessageType,
@@ -23,8 +26,11 @@ import type {
   PresetMode,
   QuickReplySet,
   ShortTermMemory,
+  SimulatorThemePreset,
+  SpiritChatMessage,
   SplashEffectPreset,
   StickerItem,
+  StoryBeautifyPreset,
   StoryRoomSettings,
   StoryUiThemeId,
   TavernEngineSettings,
@@ -62,7 +68,17 @@ import type {
   CompanionPolaroidStub,
   CompanionScriptRun,
   CompanionStateStore,
+  VariableAuditLogEntry,
+  VariableChangeRecord,
+  VariableConversationScope,
+  VariableMessageSnapshot,
 } from '../types/models';
+import {
+  applyParsedVariableUpdates,
+  normalizeVariableDefinitions,
+  parseVariableUpdatesFromReply,
+  resolveVariableValues,
+} from '../utils/variableEngine';
 import type { HomeAppId } from '../types/navigation';
 import {
   matchIndexedMemoriesByText,
@@ -73,10 +89,14 @@ import { createDefaultPreset, createDefaultStoryPreset } from '../utils/presetIO
 import { getDefaultThemeForCharacter } from '../utils/storyHtmlRenderer';
 import {
   BUILTIN_GLOBAL_THEMES,
+  BUILTIN_SIMULATOR_THEMES,
+  BUILTIN_STORY_BEAUTIFY_PRESETS,
   createDefaultChatTheme,
   createDefaultGlobalTheme,
   DEFAULT_CHAT_THEME_ID,
   DEFAULT_GLOBAL_THEME_ID,
+  DEFAULT_SIMULATOR_THEME_ID,
+  DEFAULT_STORY_BEAUTIFY_ID,
   resolveThemePalette,
 } from '../utils/themeCssEngine';
 import { createDefaultTimeSettings, getEffectiveNow } from '../utils/timeEngine';
@@ -173,6 +193,14 @@ const STORAGE_KEYS = {
   momentsActivityMeta: 'mini_phone_moments_meta_v1',
   proactiveMeta: 'mini_phone_proactive_meta_v1',
   companionState: 'mini_phone_companion_state_v1',
+  characterVariableStates: 'mini_phone_char_var_states_v1',
+  storyBeautifyPresets: 'mini_phone_story_beautify_presets_v1',
+  activeGlobalStoryBeautifyId: 'mini_phone_active_global_story_beautify_v1',
+  storyBeautifyByChar: 'mini_phone_story_beautify_by_char_v1',
+  simulatorThemes: 'mini_phone_simulator_themes_v1',
+  activeGlobalSimulatorThemeId: 'mini_phone_active_global_simulator_theme_v1',
+  simulatorThemeByWorld: 'mini_phone_simulator_theme_by_world_v1',
+  spiritMessages: 'mini_phone_spirit_messages_v1',
 } as const;
 
 function readStorage<T>(key: string, fallback: T): T {
@@ -255,6 +283,7 @@ const characters = ref<CharacterProfile[]>(
       persona: char.persona || '',
       background: char.background || '',
       worldBookIds: Array.isArray(char.worldBookIds) ? char.worldBookIds : [],
+      variables: normalizeVariableDefinitions(char.variables),
       card: char.card ?? {
         spec,
         spec_version: spec === 'chara_card_v3' ? '3.0' : '2.0',
@@ -527,6 +556,110 @@ const customAppIcons = ref<Partial<Record<HomeAppId, string>>>(
   readStorage<Partial<Record<HomeAppId, string>>>(STORAGE_KEYS.customAppIcons, {})
 );
 
+function normalizeStoryBeautifyPresetsList(saved: StoryBeautifyPreset[]): StoryBeautifyPreset[] {
+  const byId = new Map<string, StoryBeautifyPreset>();
+  for (const item of saved) {
+    if (item && item.id) byId.set(item.id, item);
+  }
+  const merged: StoryBeautifyPreset[] = [];
+  for (const builtin of BUILTIN_STORY_BEAUTIFY_PRESETS) {
+    const existing = byId.get(builtin.id);
+    if (existing) {
+      merged.push({ ...builtin, ...existing });
+      byId.delete(builtin.id);
+    } else {
+      merged.push({ ...builtin });
+    }
+  }
+  for (const custom of byId.values()) {
+    merged.unshift(custom);
+  }
+  return merged.length > 0 ? merged : [...BUILTIN_STORY_BEAUTIFY_PRESETS];
+}
+
+function normalizeSimulatorThemesList(saved: SimulatorThemePreset[]): SimulatorThemePreset[] {
+  const byId = new Map<string, SimulatorThemePreset>();
+  for (const item of saved) {
+    if (item && item.id) byId.set(item.id, item);
+  }
+  const merged: SimulatorThemePreset[] = [];
+  for (const builtin of BUILTIN_SIMULATOR_THEMES) {
+    const existing = byId.get(builtin.id);
+    if (existing) {
+      merged.push({ ...builtin, ...existing });
+      byId.delete(builtin.id);
+    } else {
+      merged.push({ ...builtin });
+    }
+  }
+  for (const custom of byId.values()) {
+    merged.unshift(custom);
+  }
+  return merged.length > 0 ? merged : [...BUILTIN_SIMULATOR_THEMES];
+}
+
+const storyBeautifyPresets = ref<StoryBeautifyPreset[]>(
+  normalizeStoryBeautifyPresetsList(
+    readStorage<StoryBeautifyPreset[]>(STORAGE_KEYS.storyBeautifyPresets, [])
+  )
+);
+
+const activeGlobalStoryBeautifyId = ref<string>(
+  (() => {
+    const savedId = readStorage<string>(
+      STORAGE_KEYS.activeGlobalStoryBeautifyId,
+      DEFAULT_STORY_BEAUTIFY_ID
+    );
+    return storyBeautifyPresets.value.some((t) => t.id === savedId)
+      ? savedId
+      : DEFAULT_STORY_BEAUTIFY_ID;
+  })()
+);
+
+const activeGlobalStoryBeautify = computed<StoryBeautifyPreset | null>(
+  () =>
+    storyBeautifyPresets.value.find((t) => t.id === activeGlobalStoryBeautifyId.value) ??
+    storyBeautifyPresets.value[0] ??
+    null
+);
+
+const storyBeautifyByChar = ref<Record<string, string>>(
+  readStorage<Record<string, string>>(STORAGE_KEYS.storyBeautifyByChar, {})
+);
+
+const simulatorThemes = ref<SimulatorThemePreset[]>(
+  normalizeSimulatorThemesList(
+    readStorage<SimulatorThemePreset[]>(STORAGE_KEYS.simulatorThemes, [])
+  )
+);
+
+const activeGlobalSimulatorThemeId = ref<string>(
+  (() => {
+    const savedId = readStorage<string>(
+      STORAGE_KEYS.activeGlobalSimulatorThemeId,
+      DEFAULT_SIMULATOR_THEME_ID
+    );
+    return simulatorThemes.value.some((t) => t.id === savedId)
+      ? savedId
+      : DEFAULT_SIMULATOR_THEME_ID;
+  })()
+);
+
+const activeGlobalSimulatorTheme = computed<SimulatorThemePreset | null>(
+  () =>
+    simulatorThemes.value.find((t) => t.id === activeGlobalSimulatorThemeId.value) ??
+    simulatorThemes.value[0] ??
+    null
+);
+
+const simulatorThemeByWorld = ref<Record<string, string>>(
+  readStorage<Record<string, string>>(STORAGE_KEYS.simulatorThemeByWorld, {})
+);
+
+const spiritMessages = ref<SpiritChatMessage[]>(
+  readStorage<SpiritChatMessage[]>(STORAGE_KEYS.spiritMessages, [])
+);
+
 export const SPLASH_EFFECT_PRESETS: SplashEffectPreset[] = [
   {
     id: 'mist_water',
@@ -643,6 +776,7 @@ const ALL_HOME_APPS: HomeAppId[] = [
   'zcode',
   'moments',
   'xubuxue',
+  'spirit',
 ];
 
 export function parseWidgetSpan(
@@ -1300,6 +1434,10 @@ const storyRoomSettingsByChar = ref<Record<string, StoryRoomSettings>>(
   readStorage<Record<string, StoryRoomSettings>>(STORAGE_KEYS.storyRoomSettings, {})
 );
 
+const characterVariableStates = ref<Record<string, CharacterVariableRuntimeStore>>(
+  readStorage<Record<string, CharacterVariableRuntimeStore>>(STORAGE_KEYS.characterVariableStates, {})
+);
+
 watch(worldBooks, (val) => writeStorage(STORAGE_KEYS.worldBooks, val), { deep: true });
 watch(characters, (val) => writeStorage(STORAGE_KEYS.characters, val), { deep: true });
 watch(singleChats, (val) => writeStorage(STORAGE_KEYS.singleChats, val), { deep: true });
@@ -1399,6 +1537,30 @@ watch(momentsActivityMeta, (val) => writeStorage(STORAGE_KEYS.momentsActivityMet
 watch(companionState, (val) => writeStorage(STORAGE_KEYS.companionState, val), {
   deep: true,
 });
+watch(
+  characterVariableStates,
+  (val) => writeStorage(STORAGE_KEYS.characterVariableStates, val),
+  { deep: true }
+);
+watch(storyBeautifyPresets, (val) => writeStorage(STORAGE_KEYS.storyBeautifyPresets, val), {
+  deep: true,
+});
+watch(activeGlobalStoryBeautifyId, (val) =>
+  writeStorage(STORAGE_KEYS.activeGlobalStoryBeautifyId, val)
+);
+watch(storyBeautifyByChar, (val) => writeStorage(STORAGE_KEYS.storyBeautifyByChar, val), {
+  deep: true,
+});
+watch(simulatorThemes, (val) => writeStorage(STORAGE_KEYS.simulatorThemes, val), {
+  deep: true,
+});
+watch(activeGlobalSimulatorThemeId, (val) =>
+  writeStorage(STORAGE_KEYS.activeGlobalSimulatorThemeId, val)
+);
+watch(simulatorThemeByWorld, (val) => writeStorage(STORAGE_KEYS.simulatorThemeByWorld, val), {
+  deep: true,
+});
+watch(spiritMessages, (val) => writeStorage(STORAGE_KEYS.spiritMessages, val), { deep: true });
 bootInitDone = true;
 
 function parseJsonSafe<T>(raw: string | undefined): T | undefined {
@@ -1438,6 +1600,7 @@ function normalizeCharactersList(raw: Array<Partial<CharacterProfile>>): Charact
       persona: char.persona || '',
       background: char.background || '',
       worldBookIds: Array.isArray(char.worldBookIds) ? char.worldBookIds : [],
+      variables: normalizeVariableDefinitions(char.variables),
       card: char.card ?? {
         spec,
         spec_version: spec === 'chara_card_v3' ? '3.0' : '2.0',
@@ -1651,6 +1814,43 @@ export async function hydrateAppStoreFromIdb(options?: { forceReload?: boolean }
       const parsed = parseJsonSafe<Record<string, string>>(entries[STORAGE_KEYS.chatThemeByChar]);
       if (parsed && typeof parsed === 'object') chatThemeByChar.value = parsed;
       else if (forceReload) chatThemeByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.storyBeautifyPresets)) {
+      const parsed = parseJsonSafe<StoryBeautifyPreset[]>(entries[STORAGE_KEYS.storyBeautifyPresets]);
+      if (Array.isArray(parsed)) storyBeautifyPresets.value = normalizeStoryBeautifyPresetsList(parsed);
+      else if (forceReload) storyBeautifyPresets.value = [...BUILTIN_STORY_BEAUTIFY_PRESETS];
+    }
+    if (canApply(STORAGE_KEYS.activeGlobalStoryBeautifyId)) {
+      const parsed = parseJsonSafe<string>(entries[STORAGE_KEYS.activeGlobalStoryBeautifyId]);
+      if (typeof parsed === 'string' && storyBeautifyPresets.value.some((t) => t.id === parsed)) {
+        activeGlobalStoryBeautifyId.value = parsed;
+      }
+    }
+    if (canApply(STORAGE_KEYS.storyBeautifyByChar)) {
+      const parsed = parseJsonSafe<Record<string, string>>(entries[STORAGE_KEYS.storyBeautifyByChar]);
+      if (parsed && typeof parsed === 'object') storyBeautifyByChar.value = parsed;
+      else if (forceReload) storyBeautifyByChar.value = {};
+    }
+    if (canApply(STORAGE_KEYS.simulatorThemes)) {
+      const parsed = parseJsonSafe<SimulatorThemePreset[]>(entries[STORAGE_KEYS.simulatorThemes]);
+      if (Array.isArray(parsed)) simulatorThemes.value = normalizeSimulatorThemesList(parsed);
+      else if (forceReload) simulatorThemes.value = [...BUILTIN_SIMULATOR_THEMES];
+    }
+    if (canApply(STORAGE_KEYS.activeGlobalSimulatorThemeId)) {
+      const parsed = parseJsonSafe<string>(entries[STORAGE_KEYS.activeGlobalSimulatorThemeId]);
+      if (typeof parsed === 'string' && simulatorThemes.value.some((t) => t.id === parsed)) {
+        activeGlobalSimulatorThemeId.value = parsed;
+      }
+    }
+    if (canApply(STORAGE_KEYS.simulatorThemeByWorld)) {
+      const parsed = parseJsonSafe<Record<string, string>>(entries[STORAGE_KEYS.simulatorThemeByWorld]);
+      if (parsed && typeof parsed === 'object') simulatorThemeByWorld.value = parsed;
+      else if (forceReload) simulatorThemeByWorld.value = {};
+    }
+    if (canApply(STORAGE_KEYS.spiritMessages)) {
+      const parsed = parseJsonSafe<SpiritChatMessage[]>(entries[STORAGE_KEYS.spiritMessages]);
+      if (Array.isArray(parsed)) spiritMessages.value = parsed;
+      else if (forceReload) spiritMessages.value = [];
     }
     if (canApply(STORAGE_KEYS.customWidgets)) {
       const parsed = parseJsonSafe<CustomWidgetTemplate[]>(entries[STORAGE_KEYS.customWidgets]);
@@ -1878,6 +2078,16 @@ export async function hydrateAppStoreFromIdb(options?: { forceReload?: boolean }
         companionState.value = normalizeCompanionState(null);
       }
     }
+    if (canApply(STORAGE_KEYS.characterVariableStates)) {
+      const parsed = parseJsonSafe<Record<string, CharacterVariableRuntimeStore>>(
+        entries[STORAGE_KEYS.characterVariableStates]
+      );
+      if (parsed && typeof parsed === 'object') {
+        characterVariableStates.value = parsed;
+      } else if (forceReload) {
+        characterVariableStates.value = {};
+      }
+    }
 
     await nextTick();
   } finally {
@@ -1918,6 +2128,7 @@ export function useAppStore() {
     const idx = characters.value.findIndex((item) => item.id === character.id);
     const updated: CharacterProfile = {
       ...character,
+      variables: normalizeVariableDefinitions(character.variables),
       updatedAt: Date.now(),
     };
     if (idx >= 0) {
@@ -1943,6 +2154,11 @@ export function useAppStore() {
       const nextThemes = { ...storyThemeByChar.value };
       delete nextThemes[characterId];
       storyThemeByChar.value = nextThemes;
+    }
+    if (storyBeautifyByChar.value[characterId]) {
+      const nextStoryBeautify = { ...storyBeautifyByChar.value };
+      delete nextStoryBeautify[characterId];
+      storyBeautifyByChar.value = nextStoryBeautify;
     }
     if (storyRoomSettingsByChar.value[characterId]) {
       const nextRoomSettings = { ...storyRoomSettingsByChar.value };
@@ -2013,6 +2229,11 @@ export function useAppStore() {
     characterRelations.value = characterRelations.value.filter(
       (edge) => edge.fromCharId !== characterId && edge.toCharId !== characterId
     );
+    if (characterVariableStates.value[characterId]) {
+      const nextVarStates = { ...characterVariableStates.value };
+      delete nextVarStates[characterId];
+      characterVariableStates.value = nextVarStates;
+    }
   }
 
   function getArchivesForCharacter(characterId: string): MemoryArchive[] {
@@ -2356,6 +2577,7 @@ export function useAppStore() {
     stickerName?: string;
     imageUrl?: string;
     imagePrompt?: string;
+    varChanges?: VariableChangeRecord[];
     createdAt?: number;
   }
 
@@ -2371,6 +2593,7 @@ export function useAppStore() {
       stickerName: msg.stickerName,
       imageUrl: msg.imageUrl,
       imagePrompt: msg.imagePrompt,
+      varChanges: msg.varChanges,
       createdAt: msg.createdAt,
     };
   }
@@ -2388,6 +2611,7 @@ export function useAppStore() {
       stickerName: variant.stickerName,
       imageUrl: variant.imageUrl,
       imagePrompt: variant.imagePrompt,
+      varChanges: variant.varChanges,
     };
   }
 
@@ -2405,6 +2629,7 @@ export function useAppStore() {
       stickerName: input.stickerName,
       imageUrl: input.imageUrl,
       imagePrompt: input.imagePrompt,
+      varChanges: input.varChanges,
       createdAt: now,
     };
     return {
@@ -2422,10 +2647,475 @@ export function useAppStore() {
       stickerName: input.stickerName,
       imageUrl: input.imageUrl,
       imagePrompt: input.imagePrompt,
+      varChanges: input.varChanges,
       variants: input.senderRole === 'character' ? [initialVariant] : undefined,
       activeVariantIndex: input.senderRole === 'character' ? 0 : undefined,
       createdAt: now,
     };
+  }
+
+  function ensureCharacterVarStore(characterId: string): CharacterVariableRuntimeStore {
+    const existing = characterVariableStates.value[characterId];
+    const char = characters.value.find((c) => c.id === characterId);
+    const defs = char?.variables ?? [];
+    if (existing) {
+      return {
+        characterId,
+        syncChannels: existing.syncChannels !== false,
+        values: resolveVariableValues(defs, existing.values ?? {}),
+        chatValues: resolveVariableValues(defs, existing.chatValues ?? existing.values ?? {}),
+        snapshots: existing.snapshots ?? {},
+        logs: Array.isArray(existing.logs) ? existing.logs : [],
+        updatedAt: existing.updatedAt ?? Date.now(),
+      };
+    }
+    const defaults = resolveVariableValues(defs, {});
+    return {
+      characterId,
+      syncChannels: true,
+      values: { ...defaults },
+      chatValues: { ...defaults },
+      snapshots: {},
+      logs: [],
+      updatedAt: Date.now(),
+    };
+  }
+
+  function getCharacterVariableState(characterId: string): CharacterVariableRuntimeStore {
+    return ensureCharacterVarStore(characterId);
+  }
+
+  function readVarValuesForScope(
+    store: CharacterVariableRuntimeStore,
+    scope: VariableConversationScope
+  ): Record<string, CharacterVariableValue> {
+    if (store.syncChannels || scope === 'story') {
+      return { ...store.values };
+    }
+    return { ...store.chatValues };
+  }
+
+  function writeVarValuesForScope(
+    store: CharacterVariableRuntimeStore,
+    scope: VariableConversationScope,
+    nextValues: Record<string, CharacterVariableValue>
+  ): CharacterVariableRuntimeStore {
+    if (store.syncChannels) {
+      return {
+        ...store,
+        values: { ...nextValues },
+        chatValues: { ...nextValues },
+        updatedAt: Date.now(),
+      };
+    }
+    if (scope === 'story') {
+      return {
+        ...store,
+        values: { ...nextValues },
+        updatedAt: Date.now(),
+      };
+    }
+    return {
+      ...store,
+      chatValues: { ...nextValues },
+      updatedAt: Date.now(),
+    };
+  }
+
+  function appendVarAuditLog(
+    store: CharacterVariableRuntimeStore,
+    entry: Omit<VariableAuditLogEntry, 'id' | 'createdAt'>
+  ): CharacterVariableRuntimeStore {
+    if (entry.changes.length === 0) return store;
+    const item: VariableAuditLogEntry = {
+      id: createId('vlog'),
+      createdAt: Date.now(),
+      ...entry,
+    };
+    return {
+      ...store,
+      logs: [item, ...store.logs].slice(0, 60),
+    };
+  }
+
+  function saveCharacterVariableStore(store: CharacterVariableRuntimeStore) {
+    const snapKeys = Object.keys(store.snapshots);
+    let prunedSnapshots = store.snapshots;
+    if (snapKeys.length > 80) {
+      const sorted = snapKeys
+        .map((k) => store.snapshots[k])
+        .sort((a, b) => b.createdAt - a.createdAt)
+        .slice(0, 80);
+      prunedSnapshots = {};
+      for (const s of sorted) {
+        prunedSnapshots[s.messageId] = s;
+      }
+    }
+    characterVariableStates.value = {
+      ...characterVariableStates.value,
+      [store.characterId]: {
+        ...store,
+        snapshots: prunedSnapshots,
+        updatedAt: Date.now(),
+      },
+    };
+  }
+
+  function resolveCharacterVarValues(
+    characterId: string,
+    scope: VariableConversationScope,
+    options?: { beforeMessageId?: string }
+  ): Record<string, CharacterVariableValue> {
+    const char = characters.value.find((c) => c.id === characterId);
+    const defs = char?.variables ?? [];
+    if (defs.length === 0) return {};
+    const store = ensureCharacterVarStore(characterId);
+    if (options?.beforeMessageId) {
+      const snap = store.snapshots[options.beforeMessageId];
+      if (snap && (store.syncChannels || snap.scope === scope)) {
+        return resolveVariableValues(defs, snap.before);
+      }
+    }
+    return resolveVariableValues(defs, readVarValuesForScope(store, scope));
+  }
+
+  function saveCharacterVariableDefs(
+    characterId: string,
+    rawDefs: CharacterVariableDefinition[]
+  ) {
+    const defs = normalizeVariableDefinitions(rawDefs);
+    characters.value = characters.value.map((c) =>
+      c.id === characterId ? { ...c, variables: defs, updatedAt: Date.now() } : c
+    );
+    const store = ensureCharacterVarStore(characterId);
+    saveCharacterVariableStore({
+      ...store,
+      values: resolveVariableValues(defs, store.values),
+      chatValues: resolveVariableValues(defs, store.chatValues),
+    });
+  }
+
+  function setCharacterVarSyncMode(characterId: string, syncChannels: boolean) {
+    const store = ensureCharacterVarStore(characterId);
+    const nextStore: CharacterVariableRuntimeStore = syncChannels
+      ? {
+          ...store,
+          syncChannels: true,
+          chatValues: { ...store.values },
+        }
+      : {
+          ...store,
+          syncChannels: false,
+          chatValues: { ...store.values },
+        };
+    saveCharacterVariableStore(nextStore);
+  }
+
+  function setCharacterVarManual(
+    characterId: string,
+    scope: VariableConversationScope,
+    key: string,
+    rawValue: CharacterVariableValue
+  ) {
+    const char = characters.value.find((c) => c.id === characterId);
+    const defs = char?.variables ?? [];
+    const def = defs.find((d) => d.key === key);
+    if (!def) return;
+    let store = ensureCharacterVarStore(characterId);
+    const curValues = resolveVariableValues(defs, readVarValuesForScope(store, scope));
+    const oldVal = curValues[def.key];
+    const { nextValues, changes } = applyParsedVariableUpdates(defs, curValues, [
+      {
+        key: def.key,
+        mode: 'set',
+        rawValue,
+        source: 'manual',
+      },
+    ]);
+    // Manual adjustment overrides lock intentionally
+    if (def.locked) {
+      const coerced = resolveVariableValues([def], { [def.key]: rawValue })[def.key];
+      if (coerced !== oldVal) {
+        nextValues[def.key] = coerced;
+        const manualChange: VariableChangeRecord = {
+          key: def.key,
+          label: def.label,
+          oldValue: oldVal,
+          newValue: coerced,
+          delta:
+            def.type === 'number' && typeof coerced === 'number' && typeof oldVal === 'number'
+              ? Math.round((coerced - oldVal) * 1000) / 1000
+              : undefined,
+          reason: '手动校准',
+        };
+        store = writeVarValuesForScope(store, scope, nextValues);
+        store = appendVarAuditLog(store, {
+          scope,
+          source: 'manual',
+          changes: [manualChange],
+        });
+        saveCharacterVariableStore(store);
+      }
+      return;
+    }
+    if (changes.length === 0) return;
+    store = writeVarValuesForScope(store, scope, nextValues);
+    store = appendVarAuditLog(store, {
+      scope,
+      source: 'manual',
+      changes,
+    });
+    saveCharacterVariableStore(store);
+  }
+
+  function toggleCharacterVarLock(characterId: string, key: string) {
+    const char = characters.value.find((c) => c.id === characterId);
+    if (!char || !Array.isArray(char.variables)) return;
+    const nextDefs = char.variables.map((d) =>
+      d.key === key ? { ...d, locked: !d.locked } : d
+    );
+    characters.value = characters.value.map((c) =>
+      c.id === characterId ? { ...c, variables: nextDefs, updatedAt: Date.now() } : c
+    );
+  }
+
+  function resetCharacterVarsToDefault(
+    characterId: string,
+    scope: VariableConversationScope
+  ) {
+    const char = characters.value.find((c) => c.id === characterId);
+    const defs = char?.variables ?? [];
+    if (defs.length === 0) return;
+    let store = ensureCharacterVarStore(characterId);
+    const curValues = resolveVariableValues(defs, readVarValuesForScope(store, scope));
+    const defaults = resolveVariableValues(defs, {});
+    const changes: VariableChangeRecord[] = [];
+    for (const def of defs) {
+      if (curValues[def.key] !== defaults[def.key]) {
+        changes.push({
+          key: def.key,
+          label: def.label,
+          oldValue: curValues[def.key],
+          newValue: defaults[def.key],
+          reason: '重置为初始默认值',
+        });
+      }
+    }
+    store = writeVarValuesForScope(store, scope, defaults);
+    store = appendVarAuditLog(store, {
+      scope,
+      source: 'reset',
+      changes,
+    });
+    saveCharacterVariableStore(store);
+  }
+
+  function attachVarChangesToTargetMessage(
+    target: ChatTarget,
+    messageId: string,
+    varChanges: VariableChangeRecord[],
+    variantIndex?: number
+  ) {
+    if (varChanges.length === 0) return;
+    const list = getMessagesByTarget(target);
+    const next = list.map((msg) => {
+      if (msg.id !== messageId) return msg;
+      const targetIdx = variantIndex ?? msg.activeVariantIndex ?? 0;
+      const variants = msg.variants
+        ? msg.variants.map((v, i) => (i === targetIdx ? { ...v, varChanges } : v))
+        : msg.variants;
+      return {
+        ...msg,
+        varChanges: targetIdx === (msg.activeVariantIndex ?? 0) ? varChanges : msg.varChanges,
+        variants,
+      };
+    });
+    setMessagesByTarget(target, next);
+  }
+
+  function applyAiVariableUpdates(
+    characterId: string,
+    scope: VariableConversationScope,
+    messageId: string,
+    rawReply: string,
+    options?: {
+      variantIndex?: number;
+      baseFromMessageSnapshot?: boolean;
+      allowStatusBarFallback?: boolean;
+    }
+  ): VariableChangeRecord[] {
+    const char = characters.value.find((c) => c.id === characterId);
+    const defs = char?.variables ?? [];
+    if (defs.length === 0) return [];
+
+    let store = ensureCharacterVarStore(characterId);
+    const existingSnap = store.snapshots[messageId];
+    const baseValues =
+      options?.baseFromMessageSnapshot && existingSnap
+        ? resolveVariableValues(defs, existingSnap.before)
+        : resolveVariableValues(defs, readVarValuesForScope(store, scope));
+
+    const ops = parseVariableUpdatesFromReply(
+      rawReply,
+      defs,
+      options?.allowStatusBarFallback ?? true
+    );
+    const { nextValues, changes } = applyParsedVariableUpdates(defs, baseValues, ops);
+    const variantIdx = options?.variantIndex ?? 0;
+
+    const nextSnap: VariableMessageSnapshot = {
+      messageId,
+      scope,
+      before: existingSnap ? { ...existingSnap.before } : { ...baseValues },
+      afterByVariant: {
+        ...(existingSnap?.afterByVariant ?? {}),
+        [variantIdx]: { ...nextValues },
+      },
+      changesByVariant: {
+        ...(existingSnap?.changesByVariant ?? {}),
+        [variantIdx]: changes,
+      },
+      createdAt: existingSnap?.createdAt ?? Date.now(),
+    };
+
+    store = {
+      ...store,
+      snapshots: {
+        ...store.snapshots,
+        [messageId]: nextSnap,
+      },
+    };
+    store = writeVarValuesForScope(store, scope, nextValues);
+    if (changes.length > 0) {
+      store = appendVarAuditLog(store, {
+        scope,
+        source: 'ai',
+        changes,
+      });
+    }
+    saveCharacterVariableStore(store);
+
+    const chatTarget: ChatTarget =
+      scope === 'story'
+        ? { type: 'story', characterId }
+        : { type: 'single', characterId };
+    attachVarChangesToTargetMessage(chatTarget, messageId, changes, variantIdx);
+    return changes;
+  }
+
+  function buildDiffChanges(
+    defs: CharacterVariableDefinition[],
+    before: Record<string, CharacterVariableValue>,
+    after: Record<string, CharacterVariableValue>,
+    reason?: string
+  ): VariableChangeRecord[] {
+    const out: VariableChangeRecord[] = [];
+    for (const def of defs) {
+      const oldV = before[def.key];
+      const newV = after[def.key];
+      if (oldV !== newV && oldV !== undefined && newV !== undefined) {
+        out.push({
+          key: def.key,
+          label: def.label,
+          oldValue: oldV,
+          newValue: newV,
+          reason,
+        });
+      }
+    }
+    return out;
+  }
+
+  function revertVariablesForMessages(
+    characterId: string,
+    scope: VariableConversationScope,
+    removedMessages: ChatMessage[],
+    remainingMessages: ChatMessage[],
+    mode: 'recall' | 'delete'
+  ) {
+    const char = characters.value.find((c) => c.id === characterId);
+    const defs = char?.variables ?? [];
+    if (defs.length === 0 || removedMessages.length === 0) return;
+    let store = ensureCharacterVarStore(characterId);
+
+    const relevantRemovedSnap = removedMessages
+      .map((m) => store.snapshots[m.id])
+      .find((s) => Boolean(s) && (store.syncChannels || s.scope === scope));
+
+    const nextSnapshots = { ...store.snapshots };
+    for (const m of removedMessages) {
+      delete nextSnapshots[m.id];
+    }
+
+    if (!relevantRemovedSnap) {
+      if (Object.keys(nextSnapshots).length !== Object.keys(store.snapshots).length) {
+        saveCharacterVariableStore({ ...store, snapshots: nextSnapshots });
+      }
+      return;
+    }
+
+    if (mode === 'delete') {
+      // Only roll back on single-message delete if no remaining message has a newer snapshot for this scope
+      const hasLaterRemainingSnap = remainingMessages.some((m) => {
+        const s = store.snapshots[m.id];
+        return Boolean(s) && (store.syncChannels || s.scope === scope) && s.createdAt > relevantRemovedSnap.createdAt;
+      });
+      if (hasLaterRemainingSnap) {
+        saveCharacterVariableStore({ ...store, snapshots: nextSnapshots });
+        return;
+      }
+    }
+
+    const curValues = resolveVariableValues(defs, readVarValuesForScope(store, scope));
+    const restoredValues = resolveVariableValues(defs, relevantRemovedSnap.before);
+    const diffChanges = buildDiffChanges(defs, curValues, restoredValues, '消息撤回/删除回滚');
+    store = {
+      ...store,
+      snapshots: nextSnapshots,
+    };
+    store = writeVarValuesForScope(store, scope, restoredValues);
+    store = appendVarAuditLog(store, {
+      scope,
+      source: 'rollback',
+      changes: diffChanges,
+    });
+    saveCharacterVariableStore(store);
+  }
+
+  function syncVariablesOnVariantSwitch(
+    characterId: string,
+    scope: VariableConversationScope,
+    messageId: string,
+    nextVariantIndex: number,
+    allMessages: ChatMessage[]
+  ) {
+    const char = characters.value.find((c) => c.id === characterId);
+    const defs = char?.variables ?? [];
+    if (defs.length === 0) return;
+    let store = ensureCharacterVarStore(characterId);
+    const snap = store.snapshots[messageId];
+    if (!snap || !(store.syncChannels || snap.scope === scope)) return;
+
+    const msgIdx = allMessages.findIndex((m) => m.id === messageId);
+    if (msgIdx < 0) return;
+    const hasLaterSnap = allMessages.slice(msgIdx + 1).some((m) => {
+      const s = store.snapshots[m.id];
+      return Boolean(s) && (store.syncChannels || s.scope === scope);
+    });
+    if (hasLaterSnap) return;
+
+    const targetAfter = snap.afterByVariant[nextVariantIndex];
+    if (!targetAfter) return;
+    const curValues = resolveVariableValues(defs, readVarValuesForScope(store, scope));
+    const resolvedTarget = resolveVariableValues(defs, targetAfter);
+    const diffChanges = buildDiffChanges(defs, curValues, resolvedTarget, '切换回复版本同步');
+    store = writeVarValuesForScope(store, scope, resolvedTarget);
+    store = appendVarAuditLog(store, {
+      scope,
+      source: 'variant',
+      changes: diffChanges,
+    });
+    saveCharacterVariableStore(store);
   }
 
   function getMessagesByTarget(target: ChatTarget): ChatMessage[] {
@@ -2729,10 +3419,18 @@ export function useAppStore() {
 
   function deleteChatMessage(target: ChatTarget, messageId: string) {
     const list = getMessagesByTarget(target);
-    setMessagesByTarget(
-      target,
-      list.filter((msg) => msg.id !== messageId)
-    );
+    const removed = list.filter((msg) => msg.id === messageId);
+    const remaining = list.filter((msg) => msg.id !== messageId);
+    setMessagesByTarget(target, remaining);
+    if (target.type === 'single' || target.type === 'story') {
+      revertVariablesForMessages(
+        target.characterId,
+        target.type === 'story' ? 'story' : 'chat',
+        removed,
+        remaining,
+        'delete'
+      );
+    }
   }
 
   // 撤回：消除此条消息及其之后的所有聊天消息
@@ -2740,7 +3438,18 @@ export function useAppStore() {
     const list = getMessagesByTarget(target);
     const idx = list.findIndex((msg) => msg.id === messageId);
     if (idx < 0) return;
-    setMessagesByTarget(target, list.slice(0, idx));
+    const remaining = list.slice(0, idx);
+    const removed = list.slice(idx);
+    setMessagesByTarget(target, remaining);
+    if (target.type === 'single' || target.type === 'story') {
+      revertVariablesForMessages(
+        target.characterId,
+        target.type === 'story' ? 'story' : 'chat',
+        removed,
+        remaining,
+        'recall'
+      );
+    }
   }
 
   // 重新生成：保留旧版本并追加新版本，默认切到最新版本
@@ -2769,11 +3478,13 @@ export function useAppStore() {
 
   function switchMessageVariant(target: ChatTarget, messageId: string, delta: -1 | 1) {
     const list = getMessagesByTarget(target);
+    let switchedNextIndex: number | null = null;
     const next = list.map((msg) => {
       if (msg.id !== messageId || !msg.variants || msg.variants.length <= 1) return msg;
       const cur = msg.activeVariantIndex ?? 0;
       const len = msg.variants.length;
       const nextIndex = (cur + delta + len) % len;
+      switchedNextIndex = nextIndex;
       const chosen = msg.variants[nextIndex];
       return {
         ...applyVariantToMessage(msg, chosen),
@@ -2782,6 +3493,15 @@ export function useAppStore() {
       };
     });
     setMessagesByTarget(target, next);
+    if (switchedNextIndex !== null && (target.type === 'single' || target.type === 'story')) {
+      syncVariablesOnVariantSwitch(
+        target.characterId,
+        target.type === 'story' ? 'story' : 'chat',
+        messageId,
+        switchedNextIndex,
+        next
+      );
+    }
   }
 
   function addSticker(name: string, url: string) {
@@ -3125,6 +3845,136 @@ export function useAppStore() {
 
   function setRoomChatTheme(roomKey: string, themeId: string) {
     setCharacterChatTheme(roomKey, themeId);
+  }
+
+  function saveStoryBeautifyPreset(preset: StoryBeautifyPreset) {
+    const idx = storyBeautifyPresets.value.findIndex((t) => t.id === preset.id);
+    const updated: StoryBeautifyPreset = {
+      ...preset,
+      updatedAt: Date.now(),
+    };
+    if (idx >= 0) {
+      storyBeautifyPresets.value[idx] = updated;
+    } else {
+      storyBeautifyPresets.value.unshift(updated);
+    }
+  }
+
+  function deleteStoryBeautifyPreset(presetId: string) {
+    if (presetId === DEFAULT_STORY_BEAUTIFY_ID) return;
+    storyBeautifyPresets.value = storyBeautifyPresets.value.filter((t) => t.id !== presetId);
+    if (activeGlobalStoryBeautifyId.value === presetId) {
+      activeGlobalStoryBeautifyId.value = DEFAULT_STORY_BEAUTIFY_ID;
+    }
+    const nextMap = { ...storyBeautifyByChar.value };
+    for (const [charId, assigned] of Object.entries(nextMap)) {
+      if (assigned === presetId) {
+        delete nextMap[charId];
+      }
+    }
+    storyBeautifyByChar.value = nextMap;
+  }
+
+  function setGlobalStoryBeautify(presetId: string) {
+    activeGlobalStoryBeautifyId.value = presetId || DEFAULT_STORY_BEAUTIFY_ID;
+  }
+
+  function getCharacterStoryBeautifyId(characterId: string): string {
+    return storyBeautifyByChar.value[characterId] ?? '';
+  }
+
+  function setCharacterStoryBeautify(characterId: string, presetId: string) {
+    const next = { ...storyBeautifyByChar.value };
+    if (!presetId) {
+      delete next[characterId];
+    } else {
+      next[characterId] = presetId;
+    }
+    storyBeautifyByChar.value = next;
+  }
+
+  function resolveEffectiveStoryBeautifyPreset(characterId: string): StoryBeautifyPreset | null {
+    const overrideId = storyBeautifyByChar.value[characterId];
+    if (overrideId === '__none__') return null;
+    if (overrideId) {
+      const found = storyBeautifyPresets.value.find((t) => t.id === overrideId);
+      if (found) return found;
+    }
+    const globalId = activeGlobalStoryBeautifyId.value;
+    if (!globalId || globalId === DEFAULT_STORY_BEAUTIFY_ID) return null;
+    return storyBeautifyPresets.value.find((t) => t.id === globalId) ?? null;
+  }
+
+  function saveSimulatorTheme(theme: SimulatorThemePreset) {
+    const idx = simulatorThemes.value.findIndex((t) => t.id === theme.id);
+    const updated: SimulatorThemePreset = {
+      ...theme,
+      updatedAt: Date.now(),
+    };
+    if (idx >= 0) {
+      simulatorThemes.value[idx] = updated;
+    } else {
+      simulatorThemes.value.unshift(updated);
+    }
+  }
+
+  function deleteSimulatorTheme(themeId: string) {
+    if (themeId === DEFAULT_SIMULATOR_THEME_ID) return;
+    simulatorThemes.value = simulatorThemes.value.filter((t) => t.id !== themeId);
+    if (activeGlobalSimulatorThemeId.value === themeId) {
+      activeGlobalSimulatorThemeId.value = DEFAULT_SIMULATOR_THEME_ID;
+    }
+    const nextMap = { ...simulatorThemeByWorld.value };
+    for (const [worldId, assigned] of Object.entries(nextMap)) {
+      if (assigned === themeId) {
+        delete nextMap[worldId];
+      }
+    }
+    simulatorThemeByWorld.value = nextMap;
+  }
+
+  function setGlobalSimulatorTheme(themeId: string) {
+    activeGlobalSimulatorThemeId.value = themeId || DEFAULT_SIMULATOR_THEME_ID;
+  }
+
+  function getSimulatorWorldThemeId(worldId: string): string {
+    return simulatorThemeByWorld.value[worldId] ?? '';
+  }
+
+  function setSimulatorWorldTheme(worldId: string, themeId: string) {
+    const next = { ...simulatorThemeByWorld.value };
+    if (!themeId) {
+      delete next[worldId];
+    } else {
+      next[worldId] = themeId;
+    }
+    simulatorThemeByWorld.value = next;
+  }
+
+  function resolveEffectiveSimulatorTheme(worldId: string): SimulatorThemePreset | null {
+    const overrideId = simulatorThemeByWorld.value[worldId];
+    if (overrideId === '__none__') return null;
+    if (overrideId) {
+      const found = simulatorThemes.value.find((t) => t.id === overrideId);
+      if (found) return found;
+    }
+    const globalId = activeGlobalSimulatorThemeId.value;
+    if (!globalId || globalId === DEFAULT_SIMULATOR_THEME_ID) return null;
+    return simulatorThemes.value.find((t) => t.id === globalId) ?? null;
+  }
+
+  function appendSpiritMessage(msg: SpiritChatMessage) {
+    spiritMessages.value = [...spiritMessages.value, msg];
+  }
+
+  function updateSpiritMessage(messageId: string, patch: Partial<SpiritChatMessage>) {
+    spiritMessages.value = spiritMessages.value.map((m) =>
+      m.id === messageId ? { ...m, ...patch } : m
+    );
+  }
+
+  function clearSpiritMessages() {
+    spiritMessages.value = [];
   }
 
   function saveCustomWidget(widget: CustomWidgetTemplate) {
@@ -5935,5 +6785,38 @@ export function useAppStore() {
     setCompanionActiveScript,
     archiveCompanionScriptEnding,
     setCompanionBlindbox,
+    characterVariableStates,
+    getCharacterVariableState,
+    resolveCharacterVarValues,
+    saveCharacterVariableDefs,
+    setCharacterVarSyncMode,
+    setCharacterVarManual,
+    toggleCharacterVarLock,
+    resetCharacterVarsToDefault,
+    applyAiVariableUpdates,
+    storyBeautifyPresets,
+    activeGlobalStoryBeautifyId,
+    activeGlobalStoryBeautify,
+    storyBeautifyByChar,
+    saveStoryBeautifyPreset,
+    deleteStoryBeautifyPreset,
+    setGlobalStoryBeautify,
+    getCharacterStoryBeautifyId,
+    setCharacterStoryBeautify,
+    resolveEffectiveStoryBeautifyPreset,
+    simulatorThemes,
+    activeGlobalSimulatorThemeId,
+    activeGlobalSimulatorTheme,
+    simulatorThemeByWorld,
+    saveSimulatorTheme,
+    deleteSimulatorTheme,
+    setGlobalSimulatorTheme,
+    getSimulatorWorldThemeId,
+    setSimulatorWorldTheme,
+    resolveEffectiveSimulatorTheme,
+    spiritMessages,
+    appendSpiritMessage,
+    updateSpiritMessage,
+    clearSpiritMessages,
   };
 }

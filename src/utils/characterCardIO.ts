@@ -5,12 +5,14 @@ import type {
   CharacterBookEntry,
   CharacterCard,
   CharacterProfile,
+  CharacterVariableDefinition,
   SimulatorWorldData,
   StRegexScript,
   WorldBook,
   WorldBookEntry,
   WorldBookSelectiveLogic,
 } from '../types/models';
+import { normalizeVariableDefinitions } from './variableEngine';
 import { createId } from '../composables/useAppStore';
 
 export function createDefaultCharacterCard(
@@ -196,6 +198,9 @@ export function toCharacterCard(
     character_version: baseCard.data.character_version || '1.0',
     extensions: {
       ...(baseCard.data.extensions ?? {}),
+      ...(Array.isArray(profile.variables) && profile.variables.length > 0
+        ? { mufy_variables: profile.variables }
+        : {}),
       mini_phone_profile: {
         age: profile.age,
         gender: profile.gender,
@@ -203,6 +208,9 @@ export function toCharacterCard(
         relationToUser: profile.relationToUser,
         persona: profile.persona,
         background: profile.background,
+        ...(Array.isArray(profile.variables) && profile.variables.length > 0
+          ? { variables: profile.variables }
+          : {}),
       },
     },
   };
@@ -320,6 +328,9 @@ export function fromCharacterCard(raw: unknown): {
     };
   }
 
+  const rawVars = ext.mufy_variables ?? miniMeta.variables;
+  const importedVariables: CharacterVariableDefinition[] = normalizeVariableDefinitions(rawVars);
+
   const profile: CharacterProfile = {
     id: createId('char'),
     avatar: avatarUrl,
@@ -333,6 +344,7 @@ export function fromCharacterCard(raw: unknown): {
     persona: String(miniMeta.persona ?? card.data.description ?? ''),
     background: String(miniMeta.background ?? ''),
     worldBookIds: importedBook ? [importedBook.id] : [],
+    variables: importedVariables,
     card,
     updatedAt: Date.now(),
   };

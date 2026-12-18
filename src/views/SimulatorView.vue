@@ -38,6 +38,10 @@ type AddModalStep = 'menu' | 'import';
 const SIMULATOR_WORLDS_KEY = 'mini_phone_simulator_worlds_v1';
 const SIMULATOR_BRANCHES_KEY = 'mini_phone_simulator_branches_v1';
 
+const emit = defineEmits<{
+  (e: 'open-spirit', scope?: 'simulator'): void;
+}>();
+
 const { worldBooks } = useAppStore();
 
 function readSimulatorStorage<T>(key: string, fallback: T): T {
@@ -208,6 +212,7 @@ function handleUpdateWorldSelection(
     extraWorldBookIds?: string[];
     antiLeak?: boolean;
     displaySettings?: SimulatorDisplaySettings;
+    customCss?: string;
   }
 ) {
   const idx = ownedCards.value.findIndex((item) => item.id === worldId);
@@ -631,6 +636,7 @@ function confirmImportPendingWorld() {
       :initial-branches="branchesByWorld[playingWorld.id]"
       @back="playingWorld = null"
       @edit-world="openEditorFromPlay"
+      @open-spirit="emit('open-spirit', 'simulator')"
       @update-branches="handleUpdateWorldBranches(playingWorld.id, $event)"
       @update-world-selection="handleUpdateWorldSelection(playingWorld.id, $event)"
     />

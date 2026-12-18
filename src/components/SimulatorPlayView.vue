@@ -59,6 +59,11 @@ import {
   requestSimulatorAiReply,
   syncBranchInventoryWithWorld,
 } from '../utils/simulatorEngine';
+import {
+  isSafeMediaUrl,
+  resolveSimulatorThemeVisual,
+  scopeSimulatorCss,
+} from '../utils/themeCssEngine';
 import SimulatorTurnContent from './SimulatorTurnContent.vue';
 import type { InteractiveBridgeCommand } from '../utils/interactiveSandboxEngine';
 
@@ -74,6 +79,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'back'): void;
   (e: 'edit-world'): void;
+  (e: 'open-spirit'): void;
   (e: 'update-branches', branches: SimulatorSaveBranch[]): void;
   (
     e: 'update-world-selection',
@@ -86,6 +92,7 @@ const emit = defineEmits<{
       extraWorldBookIds?: string[];
       antiLeak?: boolean;
       displaySettings?: SimulatorDisplaySettings;
+      customCss?: string;
     }
   ): void;
 }>();
@@ -103,6 +110,12 @@ const {
   savePreset,
   saveUserMask,
   recordTokenUsage,
+  simulatorThemes,
+  activeGlobalSimulatorThemeId,
+  simulatorThemeByWorld,
+  setGlobalSimulatorTheme,
+  setSimulatorWorldTheme,
+  resolveEffectiveSimulatorTheme,
 } = useAppStore();
 
 // ==========================================
@@ -254,11 +267,37 @@ const displayConfig = computed<SimulatorDisplaySettings>(() =>
   normalizeDisplaySettings(props.world.displaySettings)
 );
 
+const effectiveSimulatorTheme = computed(() => {
+  void activeGlobalSimulatorThemeId.value;
+  void simulatorThemeByWorld.value;
+  void simulatorThemes.value;
+  return resolveEffectiveSimulatorTheme(props.world.id);
+});
+
+const effectiveSimVisual = computed(() =>
+  effectiveSimulatorTheme.value ? resolveSimulatorThemeVisual(effectiveSimulatorTheme.value) : null
+);
+
+const activeWorldThemeSelection = computed<string>(
+  () => simulatorThemeByWorld.value[props.world.id] ?? ''
+);
+
+const scopedSimulatorCss = computed(() => {
+  const combined = [effectiveSimulatorTheme.value?.css ?? '', props.world.customCss ?? '']
+    .filter((s) => s.trim().length > 0)
+    .join('\n\n');
+  return scopeSimulatorCss(combined, '#simulator-room-stage');
+});
+
 const isLightBackdrop = computed(() => {
-  if (!props.world.cover) {
-    return displayConfig.value.shadeColor === 'white' && displayConfig.value.shadeOpacity >= 35;
+  const themeShadeColor = effectiveSimVisual.value?.shadeColor;
+  const themeShadeOpacity = effectiveSimVisual.value?.shadeOpacity;
+  const effShadeColor = themeShadeColor ?? displayConfig.value.shadeColor;
+  const effShadeOpacity = themeShadeOpacity ?? displayConfig.value.shadeOpacity;
+  if (!props.world.cover && !effectiveSimVisual.value?.wallpaperUrl) {
+    return effShadeColor === 'white' && effShadeOpacity >= 35;
   }
-  return displayConfig.value.shadeColor === 'white' && displayConfig.value.shadeOpacity >= 42;
+  return effShadeColor === 'white' && effShadeOpacity >= 42;
 });
 
 function patchDisplayConfig(patch: Partial<SimulatorDisplaySettings>) {
@@ -276,17 +315,28 @@ function resetDisplayConfig() {
   });
 }
 
+const resolvedSimCoverUrl = computed(() => {
+  const themeWp = effectiveSimVisual.value?.wallpaperUrl;
+  if (themeWp && isSafeMediaUrl(themeWp)) return themeWp;
+  return props.world.cover || '';
+});
+
 const bgImageStyle = computed(() => {
   const brightnessPct = Math.max(20, 100 + displayConfig.value.brightness);
-  const blurPx = displayConfig.value.blur;
+  const blurPx = effectiveSimVisual.value?.wallpaperBlur ?? displayConfig.value.blur;
   return {
     filter: `brightness(${brightnessPct}%) blur(${blurPx}px)`,
     transform: blurPx > 0 ? 'scale(1.06)' : 'scale(1)',
+    opacity:
+      typeof effectiveSimVisual.value?.wallpaperOpacity === 'number'
+        ? effectiveSimVisual.value.wallpaperOpacity / 100
+        : undefined,
   };
 });
 
 const shadeLayerStyle = computed(() => {
-  const { shadeColor, shadeOpacity } = displayConfig.value;
+  const shadeColor = effectiveSimVisual.value?.shadeColor ?? displayConfig.value.shadeColor;
+  const shadeOpacity = effectiveSimVisual.value?.shadeOpacity ?? displayConfig.value.shadeOpacity;
   if (shadeColor === 'none' || shadeOpacity <= 0) {
     return { backgroundColor: 'transparent' };
   }
@@ -294,6 +344,15 @@ const shadeLayerStyle = computed(() => {
   return {
     backgroundColor:
       shadeColor === 'white' ? `rgba(250, 249, 246, ${alpha})` : `rgba(12, 14, 20, ${alpha})`,
+  };
+});
+
+const stageRootInlineStyle = computed<Record<string, string | undefined>>(() => {
+  const v = effectiveSimVisual.value;
+  if (!v) return {};
+  return {
+    fontFamily: v.fontFamily || undefined,
+    color: v.textColor || undefined,
   };
 });
 
@@ -1132,15 +1191,19 @@ function openApiSettingsMenu() {
 
 <template>
   <section
+    id="simulator-room-stage"
     :aria-label="`${world.name || '模拟器'}游玩界面`"
+    :style="stageRootInlineStyle"
     class="absolute inset-0 z-40 flex flex-col overflow-hidden"
     :class="isLightBackdrop ? 'text-[#1E242B]' : 'text-[#F3F4F6]'"
   >
+    <component :is="'style'" v-if="scopedSimulatorCss" v-text="scopedSimulatorCss" />
+
     <!-- Full-Screen Cover Backdrop & Shade Layer -->
-    <div class="pointer-events-none absolute inset-0 -z-10 overflow-hidden bg-[#131720]">
+    <div class="sim-backdrop-layer pointer-events-none absolute inset-0 -z-10 overflow-hidden bg-[#131720]">
       <img
-        v-if="world.cover"
-        :src="world.cover"
+        v-if="resolvedSimCoverUrl"
+        :src="resolvedSimCoverUrl"
         :alt="world.name"
         :style="bgImageStyle"
         class="h-full w-full object-cover transition-[filter,transform] duration-200"
@@ -1152,13 +1215,13 @@ function openApiSettingsMenu() {
       />
       <div
         :style="shadeLayerStyle"
-        class="absolute inset-0 transition-colors duration-200"
+        class="sim-shade-layer absolute inset-0 transition-colors duration-200"
       />
     </div>
 
     <!-- Top Translucent Header -->
     <header
-      class="relative z-20 flex h-12 shrink-0 items-center justify-between gap-1.5 border-b px-2 backdrop-blur-md"
+      class="sim-header relative z-20 flex h-12 shrink-0 items-center justify-between gap-1.5 border-b px-2 backdrop-blur-md"
       :class="
         isLightBackdrop
           ? 'border-black/10 bg-white/70 text-[#1E242B]'
@@ -1342,18 +1405,103 @@ function openApiSettingsMenu() {
           <span class="w-8 text-right tabular-nums">{{ displayConfig.shadeOpacity }}%</span>
         </div>
       </div>
+
+      <!-- Simulator Global & Per-Card Beautification Selector -->
+      <div
+        class="mt-3 space-y-2 border-t pt-2.5 text-[11px]"
+        :class="isLightBackdrop ? 'border-black/10' : 'border-white/12'"
+      >
+        <div class="flex items-center justify-between gap-2">
+          <span class="font-semibold">模拟器全局与单卡美化</span>
+          <button
+            type="button"
+            class="rounded-md px-2 py-0.5 text-[10.5px] font-medium underline opacity-85 hover:opacity-100"
+            @click="emit('open-spirit')"
+          >
+            让维纳斯写美化
+          </button>
+        </div>
+
+        <div class="grid grid-cols-2 gap-2">
+          <label class="block space-y-1">
+            <span class="opacity-70">全模拟器卡全局</span>
+            <select
+              :value="activeGlobalSimulatorThemeId"
+              aria-label="模拟器全局美化方案"
+              class="w-full rounded-lg border px-2 py-1 text-[11px] focus:outline-none"
+              :class="
+                isLightBackdrop
+                  ? 'border-black/15 bg-white text-[#1E242B]'
+                  : 'border-white/20 bg-black/40 text-white'
+              "
+              @change="setGlobalSimulatorTheme(($event.target as HTMLSelectElement).value)"
+            >
+              <option v-for="t in simulatorThemes" :key="t.id" :value="t.id">
+                {{ t.name }}
+              </option>
+            </select>
+          </label>
+
+          <label class="block space-y-1">
+            <span class="opacity-70">仅本卡单独选用</span>
+            <select
+              :value="activeWorldThemeSelection"
+              aria-label="当前模拟器卡美化方案"
+              class="w-full rounded-lg border px-2 py-1 text-[11px] focus:outline-none"
+              :class="
+                isLightBackdrop
+                  ? 'border-black/15 bg-white text-[#1E242B]'
+                  : 'border-white/20 bg-black/40 text-white'
+              "
+              @change="setSimulatorWorldTheme(world.id, ($event.target as HTMLSelectElement).value)"
+            >
+              <option value="">跟随全卡全局</option>
+              <option value="__none__">关闭皮肤（仅封面）</option>
+              <option v-for="t in simulatorThemes" :key="t.id" :value="t.id">
+                {{ t.name }}
+              </option>
+            </select>
+          </label>
+        </div>
+
+        <div>
+          <div class="flex items-center justify-between">
+            <span class="opacity-70">本卡独立补充 CSS（可选）</span>
+            <button
+              v-if="world.customCss?.trim()"
+              type="button"
+              class="opacity-70 hover:opacity-100"
+              @click="emit('update-world-selection', { customCss: '' })"
+            >
+              清空
+            </button>
+          </div>
+          <textarea
+            :value="world.customCss || ''"
+            rows="2"
+            placeholder="支持 .sim-header / .sim-user-bubble / .sim-ai-turn / .sim-slot-box / .sim-input-bar"
+            class="mt-1 w-full rounded-lg border p-2 font-mono text-[10.5px] focus:outline-none"
+            :class="
+              isLightBackdrop
+                ? 'border-black/15 bg-white/90 text-[#1E242B]'
+                : 'border-white/15 bg-black/35 text-white'
+            "
+            @input="emit('update-world-selection', { customCss: ($event.target as HTMLTextAreaElement).value })"
+          />
+        </div>
+      </div>
     </div>
 
     <!-- Main Novel-Flow Narrative Viewport -->
     <div
       ref="feedRef"
-      class="relative z-10 flex-1 space-y-5 overflow-y-auto px-4 pb-6 pt-4"
+      class="sim-feed relative z-10 flex-1 space-y-5 overflow-y-auto px-4 pb-6 pt-4"
       @click="openActionMenuTurnId = null"
     >
       <!-- Collapsible Author Note -->
       <div
         v-if="world.authorNote?.trim()"
-        class="rounded-2xl border px-3.5 py-2.5 backdrop-blur-md"
+        class="sim-author-note rounded-2xl border px-3.5 py-2.5 backdrop-blur-md"
         :class="
           isLightBackdrop
             ? 'border-black/10 bg-white/55 text-[#1E242B]'
@@ -1423,7 +1571,7 @@ function openApiSettingsMenu() {
         <!-- User Turn: Clean Right-Aligned Translucent Bubble -->
         <div v-if="turn.role === 'user'" class="flex flex-col items-end">
           <div
-            class="max-w-[85%] rounded-2xl rounded-tr-sm border px-3.5 py-2.5 text-[14px] leading-relaxed backdrop-blur-md"
+            class="sim-user-bubble max-w-[85%] rounded-2xl rounded-tr-sm border px-3.5 py-2.5 text-[14px] leading-relaxed backdrop-blur-md"
             :class="
               isLightBackdrop
                 ? 'border-[#1E242B]/15 bg-[#1E242B]/88 text-white shadow-sm'
@@ -1491,7 +1639,7 @@ function openApiSettingsMenu() {
         </div>
 
         <!-- Opening & AI Novel Flow Turn: Borderless Prose Stream -->
-        <div v-else class="space-y-2.5">
+        <div v-else class="sim-ai-turn space-y-2.5">
           <!-- Subtle Turn Header (Speaker + Opening Greeting Switcher) -->
           <div class="flex items-center justify-between gap-2">
             <span class="text-[11px] font-medium tracking-wide opacity-60">
@@ -1738,7 +1886,7 @@ function openApiSettingsMenu() {
 
     <!-- Bottom Input Bar with「重说」&「$指令」Shortcut -->
     <div
-      class="relative z-20 shrink-0 border-t px-3 pb-14 pt-2 backdrop-blur-xl"
+      class="sim-input-bar relative z-20 shrink-0 border-t px-3 pb-14 pt-2 backdrop-blur-xl"
       :class="
         isLightBackdrop
           ? 'border-black/10 bg-white/80 text-[#1E242B]'
@@ -1749,7 +1897,7 @@ function openApiSettingsMenu() {
         <div class="flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto pb-0.5">
           <button
             type="button"
-            class="inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] transition-colors"
+            class="sim-command-btn inline-flex min-h-[28px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] transition-colors"
             :class="
               isLightBackdrop
                 ? 'border-black/12 bg-black/5 text-[#3F4B58] hover:bg-black/10'
@@ -1766,7 +1914,7 @@ function openApiSettingsMenu() {
             :key="cmd.id"
             type="button"
             :title="cmd.description + (cmd.timePause ? '（时间静止）' : '')"
-            class="inline-flex min-h-[28px] shrink-0 items-center whitespace-nowrap rounded-lg border px-2 font-mono text-[11px] transition-colors active:scale-95"
+            class="sim-command-btn inline-flex min-h-[28px] shrink-0 items-center whitespace-nowrap rounded-lg border px-2 font-mono text-[11px] transition-colors active:scale-95"
             :class="
               isLightBackdrop
                 ? 'border-black/12 bg-white/75 text-[#1E242B] hover:bg-white'
@@ -1843,7 +1991,7 @@ function openApiSettingsMenu() {
     >
       <aside
         aria-label="状态与物品侧边栏"
-        class="flex h-full w-[84%] max-w-xs flex-col border-l border-theme-border bg-theme-bg text-theme-ink shadow-2xl"
+        class="sim-sidebar-drawer flex h-full w-[84%] max-w-xs flex-col border-l border-theme-border bg-theme-bg text-theme-ink shadow-2xl"
       >
         <div class="flex h-12 shrink-0 items-center justify-between gap-2 border-b border-theme-border px-3">
           <div class="grid flex-1 grid-cols-2 gap-1 rounded-xl bg-theme-surface-soft p-1 text-xs">

@@ -18,6 +18,7 @@ import {
   Plus,
   Regex,
   Settings,
+  Sparkles,
   Terminal,
   Trash2,
   VenetianMask,
@@ -36,7 +37,7 @@ import {
 } from '../composables/useAppStore';
 import type { CustomWidgetTemplate, DesktopItemRef, ToolboxApp } from '../types/models';
 import type { HomeAppId } from '../types/navigation';
-import { parseCssColor, resolveGlobalVisual } from '../utils/themeCssEngine';
+import { compileGlobalBeautifyTheme } from '../utils/themeCssEngine';
 
 const emit = defineEmits<{
   (e: 'open-app', appId: HomeAppId): void;
@@ -61,6 +62,7 @@ const APP_LABEL_MAP: Record<HomeAppId, string> = {
   zcode: '工作吧',
   moments: '圈子',
   xubuxue: '学不学',
+  spirit: '精灵',
 };
 
 interface GridCellCoord {
@@ -237,7 +239,7 @@ function getAppLabel(appId?: HomeAppId): string {
 }
 
 function getAppIconClasses(appId?: HomeAppId): string {
-  const iconStyle = store.activeGlobalTheme.value?.visual?.iconStyle ?? 'solid';
+  const iconStyle = activeGlobalVisual.value.iconStyle;
   if (iconStyle === 'glass') {
     return 'border-theme-bg/75 bg-theme-surface/68 text-theme-ink backdrop-blur-md shadow-[0_8px_20px_rgba(46,58,70,0.10)]';
   }
@@ -274,53 +276,16 @@ function getAppIconClasses(appId?: HomeAppId): string {
       return 'border-theme-accent-border bg-theme-accent text-theme-on-accent shadow-[0_6px_16px_rgba(46,58,70,0.14)]';
     case 'xubuxue':
       return 'border-[#EBC0CF] bg-[#FFF2F6] text-[#9E4A68] shadow-[0_6px_16px_rgba(142,73,96,0.12)]';
+    case 'spirit':
+      return 'border-[#E2D4AE] bg-gradient-to-br from-[#FFF9E8] to-[#EAEFF8] text-[#4E6B98] shadow-[0_6px_16px_rgba(83,109,136,0.14)]';
     default:
       return 'border-theme-border bg-theme-surface text-theme-accent-deep shadow-[0_6px_16px_rgba(46,58,70,0.08)]';
   }
 }
 
-const activeGlobalVisual = computed(() => resolveGlobalVisual(store.activeGlobalTheme.value));
-
-function isColorDarkForContrast(colorStr: string): boolean | null {
-  const c = parseCssColor(colorStr);
-  if (!c) return null;
-  const conv = (v: number) => {
-    const s = v / 255;
-    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
-  };
-  const lum = 0.2126 * conv(c.r) + 0.7152 * conv(c.g) + 0.0722 * conv(c.b);
-  return lum < 0.42;
-}
-
-function getDesktopIconFrameStyle(hasCustomPhoto: boolean): Record<string, string> {
-  const visual = activeGlobalVisual.value;
-  const style: Record<string, string> = {};
-
-  if (visual.iconRadius !== 18) {
-    style.borderRadius = `${visual.iconRadius}px`;
-  }
-  if (visual.iconBorderColor) {
-    style.borderColor = visual.iconBorderColor;
-  }
-  if (visual.iconShadowCss) {
-    style.boxShadow = visual.iconShadowCss;
-  }
-
-  if (!hasCustomPhoto && visual.iconBgColor) {
-    style.background = visual.iconBgColor;
-    const parsedBg = parseCssColor(visual.iconBgColor);
-    const dark = isColorDarkForContrast(visual.iconBgColor);
-    if (dark !== null) {
-      style.color = dark ? '#F4F6F9' : store.activeThemePalette.value.accentDeep;
-    }
-    if ((parsedBg && parsedBg.a < 0.96) || visual.iconStyle === 'glass') {
-      style.backdropFilter = 'blur(10px)';
-      style.WebkitBackdropFilter = 'blur(10px)';
-    }
-  }
-
-  return style;
-}
+const activeGlobalVisual = computed(
+  () => compileGlobalBeautifyTheme(store.activeGlobalTheme.value, '#mini-phone-shell').visual
+);
 
 function clearLongPressTimer() {
   if (longPressTimer !== null) {
@@ -883,8 +848,12 @@ onBeforeUnmount(() => {
               <span class="relative inline-flex">
                 <span
                   class="desktop-app-icon flex h-13 w-13 items-center justify-center overflow-hidden rounded-[18px] border transition-all duration-150 group-hover:-translate-y-0.5 group-hover:shadow-md sm:h-14 sm:w-14"
-                  :class="getAppIconClasses(item.appId)"
-                  :style="getDesktopIconFrameStyle(Boolean(item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]))"
+                  :class="[
+                    getAppIconClasses(item.appId),
+                    item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]
+                      ? 'desktop-app-icon-has-photo'
+                      : '',
+                  ]"
                 >
                   <img
                     v-if="item.appId && store.customAppIcons.value[item.appId] && !iconErrorMap[item.appId]"
@@ -910,6 +879,7 @@ onBeforeUnmount(() => {
                     <Terminal v-else-if="item.appId === 'zcode'" :size="24" :stroke-width="1.9" />
                     <Aperture v-else-if="item.appId === 'moments'" :size="24" :stroke-width="1.9" />
                     <GraduationCap v-else-if="item.appId === 'xubuxue'" :size="24" :stroke-width="1.9" />
+                    <Sparkles v-else-if="item.appId === 'spirit'" :size="24" :stroke-width="1.9" />
                     <Settings v-else :size="24" :stroke-width="1.9" />
                   </template>
                 </span>
@@ -938,7 +908,6 @@ onBeforeUnmount(() => {
               >
                 <span
                   class="desktop-app-icon flex h-13 w-13 items-center justify-center overflow-hidden rounded-[18px] border border-theme-border bg-theme-tint text-theme-accent-deep shadow-[0_6px_16px_rgba(46,58,70,0.08)] transition-all duration-150 group-hover:-translate-y-0.5 group-hover:shadow-md sm:h-14 sm:w-14"
-                  :style="getDesktopIconFrameStyle(false)"
                 >
                   <ToolboxIconGlyph
                     :icon-name="getToolboxApp(item)?.iconName ?? 'wrench'"
@@ -1045,7 +1014,7 @@ onBeforeUnmount(() => {
             type="button"
             :aria-label="`切换到第 ${idx + 1} 页`"
             :data-page-drop-idx="idx"
-            class="h-2 rounded-full transition-all duration-150"
+            class="mp-page-dot h-2 rounded-full transition-all duration-150"
             :class="[
               idx === currentPageIndex
                 ? 'w-5 bg-theme-accent'

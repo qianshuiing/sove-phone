@@ -111,6 +111,66 @@ export interface CharacterCard {
   };
 }
 
+export type CharacterVariableType = 'number' | 'string' | 'boolean';
+
+export type CharacterVariableValue = number | string | boolean;
+
+export interface CharacterVariableDefinition {
+  id: string;
+  key: string;
+  label: string;
+  type: CharacterVariableType;
+  defaultValue: CharacterVariableValue;
+  min?: number;
+  max?: number;
+  maxStep?: number;
+  unit?: string;
+  locked?: boolean;
+  showInStatusBar?: boolean;
+  ruleHint?: string;
+  order: number;
+}
+
+export interface VariableChangeRecord {
+  key: string;
+  label: string;
+  oldValue: CharacterVariableValue;
+  newValue: CharacterVariableValue;
+  delta?: number;
+  reason?: string;
+  clamped?: boolean;
+  blockedByLock?: boolean;
+}
+
+export type VariableConversationScope = 'story' | 'chat';
+
+export interface VariableAuditLogEntry {
+  id: string;
+  scope: VariableConversationScope;
+  source: 'ai' | 'manual' | 'reset' | 'rollback' | 'statusbar' | 'variant';
+  changes: VariableChangeRecord[];
+  createdAt: number;
+}
+
+export interface VariableMessageSnapshot {
+  messageId: string;
+  scope: VariableConversationScope;
+  before: Record<string, CharacterVariableValue>;
+  afterByVariant: Record<number, Record<string, CharacterVariableValue>>;
+  changesByVariant: Record<number, VariableChangeRecord[]>;
+  createdAt: number;
+}
+
+export interface CharacterVariableRuntimeStore {
+  characterId: string;
+  syncChannels: boolean;
+  values: Record<string, CharacterVariableValue>;
+  chatValues: Record<string, CharacterVariableValue>;
+  snapshots: Record<string, VariableMessageSnapshot>;
+  logs: VariableAuditLogEntry[];
+  updatedAt: number;
+}
+
 export interface CharacterProfile {
   id: string;
   avatar: string;
@@ -124,6 +184,7 @@ export interface CharacterProfile {
   persona: string;
   background: string;
   worldBookIds: string[];
+  variables?: CharacterVariableDefinition[];
   card: CharacterCard;
   updatedAt: number;
 }
@@ -143,6 +204,7 @@ export interface ChatMessageVariant {
   stickerName?: string;
   imageUrl?: string;
   imagePrompt?: string;
+  varChanges?: VariableChangeRecord[];
   createdAt: number;
 }
 
@@ -161,6 +223,7 @@ export interface ChatMessage {
   stickerName?: string;
   imageUrl?: string;
   imagePrompt?: string;
+  varChanges?: VariableChangeRecord[];
   variants?: ChatMessageVariant[];
   activeVariantIndex?: number;
   translatedContent?: string;
@@ -430,6 +493,10 @@ export interface ChatThemePreset {
 
 export type DesktopIconVisualStyle = 'solid' | 'glass' | 'outline';
 
+export type GlobalButtonShapeStyle = 'default' | 'pill' | 'soft' | 'square';
+
+export type GlobalCardSurfaceStyle = 'default' | 'glass' | 'flat' | 'sketch';
+
 export interface GlobalThemeVisualConfig {
   wallpaperBlur?: number;
   wallpaperOpacity?: number;
@@ -440,6 +507,9 @@ export interface GlobalThemeVisualConfig {
   iconBorderColor?: string;
   iconBgColor?: string;
   iconShadowCss?: string;
+  buttonShape?: GlobalButtonShapeStyle;
+  cardStyle?: GlobalCardSurfaceStyle;
+  fontFamily?: string;
 }
 
 export interface ThemePaletteTokens {
@@ -518,6 +588,94 @@ export interface StoryRoomSettings {
   customCss: string;
   immersiveMode: boolean;
   syncedChatThemeId?: string;
+}
+
+export interface StoryBeautifyVisualConfig {
+  wallpaperUrl?: string;
+  wallpaperBlur?: number;
+  wallpaperOpacity?: number;
+  cardBg?: string;
+  cardText?: string;
+  userCardBg?: string;
+  userCardText?: string;
+  borderColor?: string;
+  accentColor?: string;
+  cardRadius?: number;
+  fontFamily?: string;
+}
+
+export interface StoryBeautifyPreset {
+  id: string;
+  name: string;
+  description: string;
+  css: string;
+  visual?: StoryBeautifyVisualConfig;
+  updatedAt: number;
+}
+
+export interface SimulatorThemeVisualConfig {
+  wallpaperUrl?: string;
+  wallpaperBlur?: number;
+  wallpaperOpacity?: number;
+  shadeColor?: 'black' | 'white' | 'none';
+  shadeOpacity?: number;
+  fontFamily?: string;
+  textColor?: string;
+  mutedColor?: string;
+  accentColor?: string;
+  headerBg?: string;
+  inputBarBg?: string;
+  userBubbleBg?: string;
+  userBubbleText?: string;
+  cardBg?: string;
+  cardBorder?: string;
+  cardRadius?: number;
+}
+
+export interface SimulatorThemePreset {
+  id: string;
+  name: string;
+  description: string;
+  css: string;
+  visual?: SimulatorThemeVisualConfig;
+  updatedAt: number;
+}
+
+export type VenusBeautifyScope = 'auto' | 'global' | 'chat' | 'story' | 'simulator' | 'widget';
+
+export type VenusResolvedScope = 'global' | 'chat' | 'story' | 'simulator' | 'widget';
+
+export interface VenusThemeDraft {
+  scope: VenusResolvedScope;
+  name: string;
+  description: string;
+  css: string;
+  palette?: Partial<ThemePaletteTokens>;
+  globalVisual?: GlobalThemeVisualConfig;
+  wallpaperUrl?: string;
+  chatVisual?: ChatThemeVisualConfig;
+  storyVisual?: StoryBeautifyVisualConfig;
+  simVisual?: SimulatorThemeVisualConfig;
+  widgetConfig?: {
+    size: string;
+    title: string;
+    subtitle: string;
+    html: string;
+  };
+  autoApplyRequested?: boolean;
+}
+
+export interface SpiritChatMessage {
+  id: string;
+  spiritId: 'venus';
+  role: 'user' | 'spirit';
+  content: string;
+  requestedScope?: VenusBeautifyScope;
+  draft?: VenusThemeDraft;
+  savedPresetId?: string;
+  savedScope?: VenusResolvedScope;
+  appliedLabel?: string;
+  createdAt: number;
 }
 
 export type DesktopItemRef =
@@ -1094,6 +1252,7 @@ export interface SimulatorWorldData {
   winLossRules: string;
   antiLeak?: boolean;
   displaySettings?: SimulatorDisplaySettings;
+  customCss?: string;
   selectedApiId: string;
   selectedPresetId: string;
   selectedMaskId: string;

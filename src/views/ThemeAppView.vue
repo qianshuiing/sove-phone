@@ -23,6 +23,7 @@ import {
   RotateCcw,
   Settings,
   Smile,
+  Sparkles,
   Terminal,
   Trash2,
   Upload,
@@ -41,14 +42,18 @@ import type {
   CustomWidgetTemplate,
   DesktopIconVisualStyle,
   ExtractedThemeMediaItem,
+  GlobalButtonShapeStyle,
+  GlobalCardSurfaceStyle,
   GlobalThemePreset,
   SplashEffectId,
+  VenusBeautifyScope,
 } from '../types/models';
 import { OFFICIAL_BRAND_ICON } from '../utils/brandIcons';
 import type { HomeAppId } from '../types/navigation';
 import {
   CHAT_BUBBLE_PRESET_TEMPLATES,
   CHAT_THEME_STARTER_CSS,
+  compileGlobalBeautifyTheme,
   convertSillyTavernThemeToPresets,
   DEFAULT_CHAT_VISUAL,
   DEFAULT_GLOBAL_VISUAL,
@@ -56,17 +61,14 @@ import {
   exportChatThemeJson,
   exportGlobalThemeJson,
   extractMediaAssetsFromThemePreset,
-  GLOBAL_THEME_STARTER_CSS,
+  GLOBAL_BEAUTIFY_SNIPPETS,
+  GLOBAL_FONT_PRESETS,
   isSafeCssGradient,
   isSafeMediaUrl,
-  mapSillyTavernSelectorsForGlobal,
   parseChatThemeImportJson,
-  parseCssColor,
   parseGlobalThemeImportJson,
   resolveChatVisual,
-  resolveGlobalVisual,
   resolveThemePalette,
-  scopeCssStrictly,
   WIDGET_STARTER_CSS,
   WIDGET_STARTER_HTML,
 } from '../utils/themeCssEngine';
@@ -74,6 +76,7 @@ import {
 const emit = defineEmits<{
   (e: 'back'): void;
   (e: 'preview-splash'): void;
+  (e: 'open-spirit', scope?: VenusBeautifyScope): void;
 }>();
 
 const {
@@ -128,6 +131,7 @@ const APP_ICON_ITEMS: Array<{ id: HomeAppId; label: string }> = [
   { id: 'zcode', label: '工作吧' },
   { id: 'moments', label: '圈子' },
   { id: 'xubuxue', label: '学不学' },
+  { id: 'spirit', label: '精灵' },
 ];
 const iconFileInput = ref<HTMLInputElement | null>(null);
 const uploadingIconAppId = ref<HomeAppId | null>(null);
@@ -139,6 +143,7 @@ const editingGlobalId = ref<string>(
 );
 const wallpaperFileInput = ref<HTMLInputElement | null>(null);
 const globalThemeImportInput = ref<HTMLInputElement | null>(null);
+const globalBeautifyFileInput = ref<HTMLInputElement | null>(null);
 
 const selectedGlobalTheme = computed<GlobalThemePreset | null>(() => {
   return (
@@ -148,16 +153,14 @@ const selectedGlobalTheme = computed<GlobalThemePreset | null>(() => {
   );
 });
 
-const selectedGlobalVisual = computed(() => resolveGlobalVisual(selectedGlobalTheme.value));
-const selectedGlobalPalette = computed(() => resolveThemePalette(selectedGlobalTheme.value));
+const compiledPreviewGlobal = computed(() =>
+  compileGlobalBeautifyTheme(selectedGlobalTheme.value, '#global-theme-preview-stage')
+);
 
-const scopedPreviewGlobalCss = computed(() => {
-  const raw = selectedGlobalTheme.value?.css?.trim() ?? '';
-  if (!raw) return '';
-  return scopeCssStrictly(mapSillyTavernSelectorsForGlobal(raw), '#global-theme-preview-stage', {
-    allowSafeUrls: true,
-  });
-});
+const selectedGlobalVisual = computed(() => compiledPreviewGlobal.value.visual);
+const selectedGlobalPalette = computed(() => compiledPreviewGlobal.value.palette);
+const selectedGlobalWallpaper = computed(() => compiledPreviewGlobal.value.wallpaperUrl);
+const scopedPreviewGlobalCss = computed(() => compiledPreviewGlobal.value.scopedCss);
 
 const previewThemeCssVars = computed<Record<string, string>>(() => {
   const p = selectedGlobalPalette.value;
@@ -264,39 +267,44 @@ function getPreviewIconClasses(): string {
   return 'border-theme-accent-border bg-theme-accent text-theme-on-accent';
 }
 
-function getPreviewIconFrameStyle(): Record<string, string> {
-  const visual = selectedGlobalVisual.value;
-  const palette = selectedGlobalPalette.value;
-  const style: Record<string, string> = {};
-
-  if (visual.iconRadius !== 18) {
-    style.borderRadius = `${Math.max(0, Math.min(20, visual.iconRadius))}px`;
-  }
-  if (visual.iconBorderColor) {
-    style.borderColor = visual.iconBorderColor;
-  }
-  if (visual.iconShadowCss) {
-    style.boxShadow = visual.iconShadowCss;
-  }
-
-  if (visual.iconBgColor) {
-    const c = parseCssColor(visual.iconBgColor);
-    const isDarkBg = c
-      ? 0.2126 * (c.r / 255) + 0.7152 * (c.g / 255) + 0.0722 * (c.b / 255) < 0.48
-      : false;
-    style.background = visual.iconBgColor;
-    style.color = isDarkBg ? '#F4F6F9' : palette.accentDeep;
-    if (c && c.a < 0.96) {
-      style.backdropFilter = 'blur(8px)';
-    }
-  }
-
-  return style;
-}
-
 function hasCustomGlobalIconFrame(): boolean {
   const v = selectedGlobalVisual.value;
   return Boolean(v.iconRadius !== 18 || v.iconBorderColor || v.iconBgColor || v.iconShadowCss);
+}
+
+function syncCompiledTokensToTheme() {
+  if (!selectedGlobalTheme.value) return;
+  const compiled = compiledPreviewGlobal.value;
+  const nextPalette = { ...compiled.palette };
+  const nextVisual = {
+    ...DEFAULT_GLOBAL_VISUAL,
+    ...compiled.visual,
+  };
+  selectedGlobalTheme.value.palette = nextPalette;
+  selectedGlobalTheme.value.visual = nextVisual;
+  if (compiled.wallpaperPatch) {
+    selectedGlobalTheme.value.wallpaperUrl = compiled.wallpaperPatch;
+  }
+  saveGlobalTheme({ ...selectedGlobalTheme.value });
+  setActiveGlobalTheme(selectedGlobalTheme.value.id);
+  notice.value = { ok: true, text: `已提取「${compiled.formatLabel}」配色与外观到当前主题面板` };
+}
+
+function handleImportBeautifyTextFile(event: Event) {
+  const input = event.target as HTMLInputElement;
+  const file = input.files?.[0];
+  input.value = '';
+  if (!file || !selectedGlobalTheme.value) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    if (!selectedGlobalTheme.value) return;
+    selectedGlobalTheme.value.css = String(reader.result || '');
+    saveGlobalTheme({ ...selectedGlobalTheme.value });
+    setActiveGlobalTheme(selectedGlobalTheme.value.id);
+    showGlobalCssEditor.value = true;
+    notice.value = { ok: true, text: `已载入美化文件「${file.name}」并实时应用` };
+  };
+  reader.readAsText(file);
 }
 
 function applyExtractedMediaToDesktopWallpaper(url: string) {
@@ -417,7 +425,7 @@ function handleCreateItem() {
       name: `桌面主题 ${globalThemes.value.length + 1}`,
       description: '',
       wallpaperUrl: '',
-      css: GLOBAL_THEME_STARTER_CSS,
+      css: '',
       palette: { ...activeThemePalette.value },
       visual: { ...DEFAULT_GLOBAL_VISUAL },
       updatedAt: Date.now(),
@@ -549,18 +557,50 @@ function handleImportGlobalThemeFile(event: Event) {
   const reader = new FileReader();
   reader.onload = () => {
     try {
-      const rawText = String(reader.result || '');
-      if (tryImportSillyTavernTheme(rawText)) return;
-      const imported = parseGlobalThemeImportJson(rawText, () =>
-        createId('gtheme')
-      );
-      saveGlobalTheme(imported);
-      editingGlobalId.value = imported.id;
-      notice.value = { ok: true, text: `已导入并应用「${imported.name}」` };
+      const rawText = String(reader.result || '').trim();
+      const baseName = file.name.replace(/\.[^.]+$/, '') || '导入全局美化';
+      if (rawText.startsWith('{') || file.name.toLowerCase().endsWith('.json')) {
+        if (tryImportSillyTavernTheme(rawText)) return;
+        const parsedObj = JSON.parse(rawText) as Record<string, unknown>;
+        if (parsedObj && (parsedObj.kind === 'mini_phone_global_theme' || parsedObj.palette)) {
+          const imported = parseGlobalThemeImportJson(rawText, () => createId('gtheme'));
+          saveGlobalTheme(imported);
+          setActiveGlobalTheme(imported.id);
+          editingGlobalId.value = imported.id;
+          notice.value = { ok: true, text: `已导入并应用「${imported.name}」` };
+          return;
+        }
+      }
+
+      // Support importing .css / .scss / .txt / .yaml / .html / .svg or simplified JSON directly
+      const created: GlobalThemePreset = {
+        id: createId('gtheme'),
+        name: baseName,
+        description: `从文件 ${file.name} 导入`,
+        wallpaperUrl: '',
+        css: rawText,
+        palette: { ...activeThemePalette.value },
+        visual: { ...DEFAULT_GLOBAL_VISUAL },
+        updatedAt: Date.now(),
+      };
+      const compiled = compileGlobalBeautifyTheme(created, '#mini-phone-shell');
+      created.palette = compiled.palette;
+      created.visual = compiled.visual;
+      if (compiled.wallpaperPatch) {
+        created.wallpaperUrl = compiled.wallpaperPatch;
+      }
+      saveGlobalTheme(created);
+      setActiveGlobalTheme(created.id);
+      editingGlobalId.value = created.id;
+      showGlobalCssEditor.value = true;
+      notice.value = {
+        ok: true,
+        text: `已导入${compiled.formatLabel}「${created.name}」并实时启用`,
+      };
     } catch (err) {
       notice.value = {
         ok: false,
-        text: err instanceof Error ? err.message : '主题 JSON 解析失败',
+        text: err instanceof Error ? err.message : '主题文件解析失败',
       };
     }
   };
@@ -952,6 +992,26 @@ function handleResetSplashSettings() {
         {{ notice.text }}
       </p>
 
+      <!-- Venus Spirit Quick Atelier Shortcut -->
+      <div class="flex items-center justify-between gap-2.5 rounded-2xl border border-theme-accent-border bg-theme-surface p-3">
+        <div class="min-w-0 flex-1">
+          <div class="flex items-center gap-1.5">
+            <Sparkles :size="14" class="shrink-0 text-theme-accent-deep" />
+            <p class="truncate text-xs font-semibold text-theme-ink">美化小精灵 · 维纳斯</p>
+          </div>
+          <p class="mt-0.5 text-[11px] text-theme-ink-muted">
+            不会写 CSS？告诉维纳斯你要的风格，自动写入全局/剧情/模拟器/小组件并存为可选项
+          </p>
+        </div>
+        <button
+          type="button"
+          class="min-h-[36px] shrink-0 rounded-xl bg-theme-accent px-3 text-xs font-medium text-theme-on-accent whitespace-nowrap active:scale-95"
+          @click="emit('open-spirit', activeTab === 'chat' ? 'chat' : activeTab === 'widgets' ? 'widget' : 'global')"
+        >
+          去找维纳斯
+        </button>
+      </div>
+
       <!-- ========================================== -->
       <!-- TAB 1: 全局桌面美化（SullyOS 风格外观与壁纸工坊） -->
       <!-- ========================================== -->
@@ -959,81 +1019,80 @@ function handleResetSplashSettings() {
         <input
           ref="globalThemeImportInput"
           type="file"
-          accept=".json,application/json"
+          accept=".json,.css,.scss,.txt,.yaml,.yml,.html,.htm,.svg,application/json,text/css,text/plain"
           class="hidden"
           @change="handleImportGlobalThemeFile"
         />
 
-        <!-- Live Mini Desktop Preview -->
-        <div
-          v-if="selectedGlobalTheme"
-          id="global-theme-preview-stage"
-          class="relative overflow-hidden rounded-3xl border border-theme-border bg-theme-bg p-3.5 text-theme-ink"
-          :style="previewThemeCssVars"
-        >
-          <component :is="'style'" v-if="scopedPreviewGlobalCss" v-text="scopedPreviewGlobalCss" />
+        <!-- Live Mini Desktop Preview (vars live on outer wrapper so scoped CSS :root overrides work!) -->
+        <div v-if="selectedGlobalTheme" :style="previewThemeCssVars">
           <div
-            v-if="selectedGlobalVisual.backgroundGradient && isSafeCssGradient(selectedGlobalVisual.backgroundGradient)"
-            aria-hidden="true"
-            class="phone-gradient-layer pointer-events-none absolute inset-0 transition-all duration-200"
-            :style="{ background: selectedGlobalVisual.backgroundGradient }"
-          />
-          <div
-            v-if="isSafeMediaUrl(selectedGlobalTheme.wallpaperUrl)"
-            aria-hidden="true"
-            class="phone-wallpaper-layer pointer-events-none absolute inset-0 bg-cover bg-center transition-all duration-200"
-            :style="{
-              backgroundImage: `url(&quot;${selectedGlobalTheme.wallpaperUrl.replace(/&quot;/g, '%22')}&quot;)`,
-              opacity: selectedGlobalVisual.wallpaperOpacity / 100,
-              filter: selectedGlobalVisual.wallpaperBlur > 0 ? `blur(${selectedGlobalVisual.wallpaperBlur}px)` : undefined,
-              transform: selectedGlobalVisual.wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
-            }"
-          />
-          <div
-            v-if="isSafeMediaUrl(selectedGlobalTheme.wallpaperUrl) && selectedGlobalVisual.wallpaperMaskOpacity > 0"
-            aria-hidden="true"
-            class="pointer-events-none absolute inset-0 bg-theme-bg"
-            :style="{ opacity: selectedGlobalVisual.wallpaperMaskOpacity / 100 }"
-          />
+            id="global-theme-preview-stage"
+            class="relative overflow-hidden rounded-3xl border border-theme-border bg-theme-bg p-3.5 text-theme-ink"
+          >
+            <component :is="'style'" v-if="scopedPreviewGlobalCss" v-text="scopedPreviewGlobalCss" />
+            <div
+              v-if="selectedGlobalVisual.backgroundGradient && isSafeCssGradient(selectedGlobalVisual.backgroundGradient)"
+              aria-hidden="true"
+              class="phone-gradient-layer pointer-events-none absolute inset-0 transition-all duration-200"
+              :style="{ background: selectedGlobalVisual.backgroundGradient }"
+            />
+            <div
+              v-if="isSafeMediaUrl(selectedGlobalWallpaper)"
+              aria-hidden="true"
+              class="phone-wallpaper-layer pointer-events-none absolute inset-0 bg-cover bg-center transition-all duration-200"
+              :style="{
+                backgroundImage: `url(&quot;${selectedGlobalWallpaper.replace(/&quot;/g, '%22')}&quot;)`,
+                opacity: selectedGlobalVisual.wallpaperOpacity / 100,
+                filter: selectedGlobalVisual.wallpaperBlur > 0 ? `blur(${selectedGlobalVisual.wallpaperBlur}px)` : undefined,
+                transform: selectedGlobalVisual.wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
+              }"
+            />
+            <div
+              v-if="isSafeMediaUrl(selectedGlobalWallpaper) && selectedGlobalVisual.wallpaperMaskOpacity > 0"
+              aria-hidden="true"
+              class="pointer-events-none absolute inset-0 bg-theme-bg"
+              :style="{ opacity: selectedGlobalVisual.wallpaperMaskOpacity / 100 }"
+            />
 
-          <div class="relative z-10 space-y-2.5">
-            <div class="phone-status-bar flex items-center justify-between text-[11px] font-medium text-theme-ink">
-              <span>桌面实时预览</span>
-              <span class="tabular-nums opacity-75">
-                {{ selectedGlobalTheme.name }}
-              </span>
-            </div>
-
-            <div class="desktop-stage grid grid-cols-4 gap-2 py-1">
-              <div
-                v-for="label in ['聊天', '世界书', '记忆库', '美化']"
-                :key="label"
-                class="desktop-app-tile flex flex-col items-center gap-1"
-              >
-                <span
-                  class="desktop-app-icon flex h-10 w-10 items-center justify-center rounded-[18px] border transition-all"
-                  :class="getPreviewIconClasses()"
-                  :style="getPreviewIconFrameStyle()"
-                >
-                  <Palette v-if="label === '美化'" :size="16" />
-                  <MessageCircle v-else-if="label === '聊天'" :size="16" />
-                  <BookOpen v-else-if="label === '世界书'" :size="16" />
-                  <Brain v-else :size="16" />
-                </span>
-                <span class="desktop-app-label text-[10px] font-medium text-theme-ink">
-                  {{ label }}
+            <div class="relative z-10 space-y-2.5">
+              <div class="phone-status-bar flex items-center justify-between text-[11px] font-medium text-theme-ink">
+                <span>桌面实时预览</span>
+                <span class="tabular-nums opacity-75">
+                  {{ selectedGlobalTheme.name }}
                 </span>
               </div>
-            </div>
 
-            <div class="phone-bottom-nav flex items-center justify-between gap-2 rounded-2xl border border-theme-border bg-theme-surface/90 px-3 py-1.5">
-              <span class="text-[10px] text-theme-ink-muted">卡片与按钮样式预览</span>
-              <button
-                type="button"
-                class="rounded-xl bg-theme-accent px-2.5 py-1 text-[10px] font-medium text-theme-on-accent"
-              >
-                示例按钮
-              </button>
+              <div class="desktop-stage grid grid-cols-4 gap-2 py-1">
+                <div
+                  v-for="label in ['聊天', '世界书', '记忆库', '美化']"
+                  :key="label"
+                  class="desktop-app-tile flex flex-col items-center gap-1"
+                >
+                  <span
+                    class="desktop-app-icon flex h-10 w-10 items-center justify-center rounded-[18px] border transition-all"
+                    :class="getPreviewIconClasses()"
+                  >
+                    <Palette v-if="label === '美化'" :size="16" />
+                    <MessageCircle v-else-if="label === '聊天'" :size="16" />
+                    <BookOpen v-else-if="label === '世界书'" :size="16" />
+                    <Brain v-else :size="16" />
+                  </span>
+                  <span class="desktop-app-label text-[10px] font-medium text-theme-ink">
+                    {{ label }}
+                  </span>
+                </div>
+              </div>
+
+              <div class="phone-bottom-nav flex items-center justify-between gap-2 rounded-2xl border border-theme-border bg-theme-surface/90 px-3 py-1.5">
+                <span class="text-[10px] text-theme-ink-muted">卡片 · 字体 · 按钮效果</span>
+                <button
+                  type="button"
+                  class="bg-theme-accent px-3 py-1 text-[10px] font-medium text-theme-on-accent rounded-xl transition-all"
+                >
+                  示例按钮
+                </button>
+              </div>
             </div>
           </div>
         </div>
@@ -1297,47 +1356,157 @@ function handleResetSplashSettings() {
             </div>
           </div>
 
-          <!-- Collapsible Advanced CSS -->
+          <!-- Button Shape + Card Surface Style -->
+          <div class="grid grid-cols-2 gap-3 border-t border-theme-border pt-3">
+            <div>
+              <label class="block text-xs font-medium text-theme-accent-deep">全局按钮形状</label>
+              <div class="mt-1.5 grid grid-cols-4 gap-1 rounded-xl border border-theme-border bg-theme-surface-soft p-1">
+                <button
+                  v-for="opt in ([
+                    { id: 'default', label: '默认' },
+                    { id: 'pill', label: '胶囊' },
+                    { id: 'soft', label: '微方' },
+                    { id: 'square', label: '方框' },
+                  ] as Array<{ id: GlobalButtonShapeStyle; label: string }>)"
+                  :key="opt.id"
+                  type="button"
+                  class="min-h-[30px] rounded-lg text-[10px] font-medium whitespace-nowrap transition-colors"
+                  :class="
+                    selectedGlobalVisual.buttonShape === opt.id
+                      ? 'bg-theme-surface text-theme-ink shadow-xs'
+                      : 'text-theme-ink-muted'
+                  "
+                  @click="patchSelectedGlobalVisual({ buttonShape: opt.id })"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label class="block text-xs font-medium text-theme-accent-deep">全局卡片质感</label>
+              <div class="mt-1.5 grid grid-cols-4 gap-1 rounded-xl border border-theme-border bg-theme-surface-soft p-1">
+                <button
+                  v-for="opt in ([
+                    { id: 'default', label: '默认' },
+                    { id: 'glass', label: '玻璃' },
+                    { id: 'flat', label: '扁平' },
+                    { id: 'sketch', label: '手账' },
+                  ] as Array<{ id: GlobalCardSurfaceStyle; label: string }>)"
+                  :key="opt.id"
+                  type="button"
+                  class="min-h-[30px] rounded-lg text-[10px] font-medium whitespace-nowrap transition-colors"
+                  :class="
+                    selectedGlobalVisual.cardStyle === opt.id
+                      ? 'bg-theme-surface text-theme-ink shadow-xs'
+                      : 'text-theme-ink-muted'
+                  "
+                  @click="patchSelectedGlobalVisual({ cardStyle: opt.id })"
+                >
+                  {{ opt.label }}
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Global Font Presets -->
+          <div class="space-y-2 border-t border-theme-border pt-3">
+            <label class="block text-xs font-medium text-theme-accent-deep">全局字体风格</label>
+            <div class="grid grid-cols-4 gap-1 rounded-xl border border-theme-border bg-theme-surface-soft p-1">
+              <button
+                v-for="fontOpt in GLOBAL_FONT_PRESETS"
+                :key="fontOpt.id"
+                type="button"
+                class="min-h-[30px] rounded-lg text-[11px] font-medium whitespace-nowrap transition-colors"
+                :class="
+                  selectedGlobalVisual.fontFamily === fontOpt.value
+                    ? 'bg-theme-surface text-theme-ink shadow-xs'
+                    : 'text-theme-ink-muted'
+                "
+                @click="patchSelectedGlobalVisual({ fontFamily: fontOpt.value })"
+              >
+                {{ fontOpt.label }}
+              </button>
+            </div>
+          </div>
+
+          <!-- Collapsible Multi-Format Global Beautification Editor -->
           <div class="border-t border-theme-border pt-3">
+            <input
+              ref="globalBeautifyFileInput"
+              type="file"
+              accept=".css,.scss,.less,.txt,.html,.htm,.json,.yaml,.yml,.svg,text/css,text/plain,application/json"
+              class="hidden"
+              @change="handleImportBeautifyTextFile"
+            />
             <button
               type="button"
               class="flex w-full items-center justify-between text-xs font-medium text-theme-accent-deep"
               @click="showGlobalCssEditor = !showGlobalCssEditor"
             >
-              <span>高级 CSS 自定义（可选）</span>
+              <span>多格式全局美化（CSS · SCSS · HTML · JSON · 配置清单）</span>
               <ChevronUp v-if="showGlobalCssEditor" :size="15" />
               <ChevronDown v-else :size="15" />
             </button>
 
-            <div v-if="showGlobalCssEditor" class="mt-2 space-y-2">
-              <div class="flex justify-end">
+            <div v-if="showGlobalCssEditor" class="mt-2.5 space-y-2.5">
+              <div class="flex flex-wrap items-center justify-between gap-1.5">
+                <div class="flex flex-wrap items-center gap-1.5">
+                  <button
+                    v-for="snippet in GLOBAL_BEAUTIFY_SNIPPETS"
+                    :key="snippet.id"
+                    type="button"
+                    class="rounded-lg border border-theme-border bg-theme-surface-soft px-2 py-1 text-[11px] font-medium text-theme-ink hover:bg-theme-tint"
+                    @click="selectedGlobalTheme.css = snippet.content"
+                  >
+                    {{ snippet.label }}
+                  </button>
+                </div>
                 <button
                   type="button"
-                  class="rounded-lg bg-theme-tint px-2 py-1 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
-                  @click="selectedGlobalTheme.css = GLOBAL_THEME_STARTER_CSS"
+                  class="flex items-center gap-1 rounded-lg bg-theme-tint px-2.5 py-1 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+                  @click="globalBeautifyFileInput?.click()"
                 >
-                  填入参考样式
+                  <Upload :size="11" />
+                  <span>导入文件</span>
                 </button>
               </div>
+
               <textarea
                 v-model="selectedGlobalTheme.css"
-                rows="6"
-                placeholder="body { background: ...; } button { border-radius: 999px; } .desktop-app-icon { ... }"
+                rows="7"
+                placeholder="可直接粘贴：&#10;1) CSS / SCSS / <style> 代码（支持 body / button / .card / .desktop-app-icon）&#10;2) 中文配置清单（如：背景颜色: #FFF5F8 / 按钮形状: 胶囊 / 卡片质感: 毛玻璃）&#10;3) JSON 主题包或酒馆主题 JSON · 纯渐变 · SVG 纹理"
                 class="w-full rounded-xl border border-theme-border bg-theme-bg p-2.5 font-mono text-xs leading-relaxed text-theme-ink placeholder:text-theme-ink-muted focus:border-theme-accent focus:outline-none"
               />
-              <p
+
+              <div
                 v-if="selectedGlobalTheme.css.trim()"
-                class="text-[11px] font-medium"
-                :class="scopedPreviewGlobalCss ? 'text-theme-accent-deep' : 'text-[#8C453E]'"
+                class="flex flex-wrap items-center justify-between gap-2 text-[11px]"
               >
-                {{
-                  scopedPreviewGlobalCss
-                    ? '已解析有效样式并在上方实时预览（含 <style> 或代码块会自动剥离兼容）'
-                    : '未解析到有效 CSS 规则，请检查语法（需包含选择器和 { ... } 花括号）'
-                }}
-              </p>
+                <p
+                  class="font-medium"
+                  :class="compiledPreviewGlobal.warning ? 'text-[#8C453E]' : 'text-theme-accent-deep'"
+                >
+                  <template v-if="compiledPreviewGlobal.warning">
+                    {{ compiledPreviewGlobal.warning }}
+                  </template>
+                  <template v-else>
+                    已识别：{{ compiledPreviewGlobal.formatLabel }} · {{ compiledPreviewGlobal.ruleCount }} 项规则已实时生效
+                  </template>
+                </p>
+
+                <button
+                  v-if="compiledPreviewGlobal.hasTokenOverrides && !compiledPreviewGlobal.warning"
+                  type="button"
+                  class="shrink-0 font-medium text-theme-accent-deep underline-offset-2 hover:underline"
+                  @click="syncCompiledTokensToTheme"
+                >
+                  同步配色/外观到面板
+                </button>
+              </div>
+
               <p class="text-[11px] leading-relaxed text-theme-ink-muted">
-                可用选择器：:root（可改 --theme-bg / --theme-surface / --theme-accent / --theme-ink）、body、button、.phone-status-bar、.phone-bottom-nav、.desktop-stage、.desktop-app-icon、.desktop-app-label、.desktop-widget-card（支持直接粘贴 &lt;style&gt; 或代码块）
+                全格式兼容：支持 CSS/SCSS 嵌套、&lt;style&gt; 标签、JSON 主题、纯 CSS 渐变、SVG 纹理，以及中文键值清单（背景颜色 / 卡片背景 / 主题色 / 文字颜色 / 按钮形状 / 卡片质感 / 图标风格 / 全局字体 / 壁纸）。
               </p>
             </div>
           </div>
@@ -2471,6 +2640,7 @@ function handleResetSplashSettings() {
                     <Terminal v-else-if="app.id === 'zcode'" :size="20" :stroke-width="1.9" />
                     <Aperture v-else-if="app.id === 'moments'" :size="20" :stroke-width="1.9" />
                     <GraduationCap v-else-if="app.id === 'xubuxue'" :size="20" :stroke-width="1.9" />
+                    <Sparkles v-else-if="app.id === 'spirit'" :size="20" :stroke-width="1.9" />
                     <Settings v-else :size="20" :stroke-width="1.9" />
                   </template>
                 </div>

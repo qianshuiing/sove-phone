@@ -1,5 +1,6 @@
 import type {
   CharacterProfile,
+  CharacterVariableValue,
   ChatMessage,
   GlobalRegexRule,
   QuickReplyItem,
@@ -273,6 +274,7 @@ export interface StMacroContext {
   lastMessage: string;
   lastUserMessage: string;
   lastCharMessage: string;
+  variables?: Record<string, CharacterVariableValue>;
 }
 
 const WEEKDAYS_CN = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
@@ -291,8 +293,9 @@ export function buildMacroContext(params: {
   userMask?: UserMask | null;
   timeSettings?: TimeSettings;
   messages?: ChatMessage[];
+  variables?: Record<string, CharacterVariableValue>;
 }): StMacroContext {
-  const { character, userMask, timeSettings, messages = [] } = params;
+  const { character, userMask, timeSettings, messages = [], variables } = params;
   const cardData = character.card?.data;
   const charName = character.name?.trim() || cardData?.name?.trim() || '角色';
   const userName = userMask?.name?.trim() || '用户';
@@ -335,6 +338,7 @@ export function buildMacroContext(params: {
     lastMessage,
     lastUserMessage,
     lastCharMessage,
+    variables: variables ? { ...variables } : undefined,
   };
 }
 
@@ -427,6 +431,70 @@ export function evaluateStMacros(rawText: string, ctx: StMacroContext): string {
 
     if (lower.startsWith('datetimeformat ')) {
       return `${isoDate} ${isoTime}`;
+    }
+
+    const vars = ctx.variables;
+    if (vars) {
+      const lookupVar = (rawKey: string): CharacterVariableValue | undefined => {
+        const key = rawKey.trim();
+        if (key in vars) return vars[key];
+        const lowerKey = key.toLowerCase();
+        const found = Object.keys(vars).find((k) => k.toLowerCase() === lowerKey);
+        return found ? vars[found] : undefined;
+      };
+
+      if (lower.startsWith('getvar::') || lower.startsWith('getglobalvar::') || lower.startsWith('var::')) {
+        const key = inner.replace(/^(?:getvar|getglobalvar|var)::/i, '').trim();
+        const val = lookupVar(key);
+        return val !== undefined && val !== null ? String(val) : '';
+      }
+
+      if (lower.startsWith('setvar::') || lower.startsWith('setglobalvar::')) {
+        const rest = inner.replace(/^(?:setvar|setglobalvar)::/i, '');
+        const sepIdx = rest.indexOf('::');
+        if (sepIdx > 0) {
+          const key = rest.slice(0, sepIdx).trim();
+          const valRaw = rest.slice(sepIdx + 2).trim();
+          const num = Number(valRaw);
+          vars[key] =
+            valRaw !== '' && Number.isFinite(num)
+              ? num
+              : valRaw === 'true'
+                ? true
+                : valRaw === 'false'
+                  ? false
+                  : valRaw;
+          return '';
+        }
+      }
+
+      if (lower.startsWith('addvar::') || lower.startsWith('addglobalvar::')) {
+        const rest = inner.replace(/^(?:addvar|addglobalvar)::/i, '');
+        const sepIdx = rest.indexOf('::');
+        if (sepIdx > 0) {
+          const key = rest.slice(0, sepIdx).trim();
+          const delta = Number(rest.slice(sepIdx + 2).trim());
+          if (Number.isFinite(delta)) {
+            const cur = Number(lookupVar(key) ?? 0);
+            vars[key] = (Number.isFinite(cur) ? cur : 0) + delta;
+          }
+          return '';
+        }
+      }
+
+      if (lower.startsWith('incvar::') || lower.startsWith('incglobalvar::')) {
+        const key = inner.replace(/^(?:incvar|incglobalvar)::/i, '').trim();
+        const cur = Number(lookupVar(key) ?? 0);
+        vars[key] = (Number.isFinite(cur) ? cur : 0) + 1;
+        return '';
+      }
+
+      if (lower.startsWith('decvar::') || lower.startsWith('decglobalvar::')) {
+        const key = inner.replace(/^(?:decvar|decglobalvar)::/i, '').trim();
+        const cur = Number(lookupVar(key) ?? 0);
+        vars[key] = (Number.isFinite(cur) ? cur : 0) - 1;
+        return '';
+      }
     }
 
     return full;
@@ -638,6 +706,7 @@ export function formatDisplayContentWithRegex(params: {
   userMask?: UserMask | null;
   timeSettings?: TimeSettings;
   depth?: number;
+  variables?: Record<string, CharacterVariableValue>;
 }): string {
   const {
     text,
@@ -647,13 +716,14 @@ export function formatDisplayContentWithRegex(params: {
     userMask = null,
     timeSettings,
     depth = 0,
+    variables,
   } = params;
   if (!text) return '';
   const scripts = mergeRegexScripts(character, globalRegexRules);
   if (scripts.length === 0) return text;
 
   const ctx = character
-    ? buildMacroContext({ character, userMask, timeSettings })
+    ? buildMacroContext({ character, userMask, timeSettings, variables })
     : undefined;
 
   return applyRegexScripts(text, scripts, senderRole === 'user' ? 1 : 2, {

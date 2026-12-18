@@ -113,6 +113,7 @@ function cloneWorld(source: SimulatorWorldData): SimulatorWorldData {
     winLossRules: source.winLossRules,
     antiLeak: source.antiLeak !== false,
     ...(source.displaySettings ? { displaySettings: { ...source.displaySettings } } : {}),
+    ...(typeof source.customCss === 'string' && source.customCss ? { customCss: source.customCss } : {}),
     selectedApiId: source.selectedApiId || '',
     selectedPresetId: source.selectedPresetId || '',
     selectedMaskId: source.selectedMaskId || '',

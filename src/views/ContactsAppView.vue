@@ -18,6 +18,7 @@ import {
   X,
 } from 'lucide-vue-next';
 import CharacterRelationGraph from '../components/CharacterRelationGraph.vue';
+import CharacterVariableEditor from '../components/CharacterVariableEditor.vue';
 import { createId, useAppStore } from '../composables/useAppStore';
 import type { CharacterProfile } from '../types/models';
 import {
@@ -77,6 +78,7 @@ function createEmptyCharacter(): CharacterProfile {
     persona: '',
     background: '',
     worldBookIds: [],
+    variables: [],
     card: createDefaultCharacterCard('chara_card_v3'),
     updatedAt: Date.now(),
   };
@@ -84,6 +86,9 @@ function createEmptyCharacter(): CharacterProfile {
 
 function ensureCardShape(char: CharacterProfile): CharacterProfile {
   const copy = JSON.parse(JSON.stringify(char)) as CharacterProfile;
+  if (!Array.isArray(copy.variables)) {
+    copy.variables = [];
+  }
   if (!copy.card) {
     copy.card = createDefaultCharacterCard('chara_card_v3');
   }
@@ -1185,6 +1190,9 @@ function handleListExportTxt(char: CharacterProfile) {
           </template>
         </div>
       </div>
+
+      <!-- Character Variable Schema & Anti-Drift Rules -->
+      <CharacterVariableEditor v-model="draft.variables!" />
 
       <!-- Associated Local World Books with Plus Button -->
       <div class="rounded-2xl border border-theme-border bg-theme-surface-soft/70 p-4">

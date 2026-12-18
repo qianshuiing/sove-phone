@@ -2,6 +2,8 @@ import type {
   AiSummarySettings,
   CharacterProfile,
   CharacterRelationEdge,
+  CharacterVariableDefinition,
+  CharacterVariableValue,
   ChatApiProfile,
   ChatMessage,
   ChatMessageVariant,
@@ -24,6 +26,7 @@ import { buildBehaviorPolicyPromptSection } from './behaviorWhitelist';
 import { buildFamilyPromptSection } from './islandFamilyEngine';
 import { MUFY_STATUS_BAR_PROMPT_SECTION } from './mufyStatusEngine';
 import { buildCharacterRelationsPromptSection } from './relationPromptHelper';
+import { buildVariablePromptSection, stripVarUpdateBlocks } from './variableEngine';
 import {
   matchIndexedMemoriesByText,
   sortIndexedMemoriesByRecall,
@@ -531,6 +534,8 @@ export function inspectPromptPipeline(params: {
   allCharacters?: CharacterProfile[];
   characterRelations?: CharacterRelationEdge[];
   storyStatusBarProtocol?: boolean;
+  variableDefs?: CharacterVariableDefinition[];
+  variableValues?: Record<string, CharacterVariableValue>;
 }): PromptPipelineInspection {
   const {
     character,
@@ -555,7 +560,15 @@ export function inspectPromptPipeline(params: {
     allCharacters = [],
     characterRelations = [],
     storyStatusBarProtocol = false,
+    variableDefs,
+    variableValues,
   } = params;
+
+  const resolvedVarDefs = variableDefs ?? character.variables ?? [];
+  const variableBlock =
+    !isGroup && resolvedVarDefs.length > 0
+      ? buildVariablePromptSection(resolvedVarDefs, variableValues ?? {})
+      : '';
 
   const recentSlice = messages.slice(-30);
   const recentScanText = recentSlice
@@ -568,6 +581,7 @@ export function inspectPromptPipeline(params: {
     userMask,
     timeSettings,
     messages: recentSlice,
+    variables: variableValues,
   });
   const regexScripts = mergeRegexScripts(character, globalRegexRules);
 
@@ -914,6 +928,7 @@ export function inspectPromptPipeline(params: {
           }
         }
         pushTagged('system', formatGuide, 'dynamic');
+        if (variableBlock) pushTagged('system', variableBlock, 'dynamic');
         if (behaviorPolicyBlock) pushTagged('system', behaviorPolicyBlock, 'dynamic');
         if (familyContextBlock) pushTagged('system', familyContextBlock, 'dynamic');
         for (const hm of historyMsgs) {
@@ -975,6 +990,7 @@ export function inspectPromptPipeline(params: {
         }
       }
       pushTagged('system', formatGuide, 'dynamic');
+      if (variableBlock) pushTagged('system', variableBlock, 'dynamic');
       if (behaviorPolicyBlock) pushTagged('system', behaviorPolicyBlock, 'dynamic');
       if (familyContextBlock) pushTagged('system', familyContextBlock, 'dynamic');
       for (const hm of historyMsgs) {
@@ -1014,6 +1030,7 @@ export function inspectPromptPipeline(params: {
       if (timeBlock) dynamicParts.push(timeBlock);
       if (dynamicMemorySections.length > 0) dynamicParts.push(dynamicMemorySections.join('\n\n'));
       dynamicParts.push(formatGuide);
+      if (variableBlock) dynamicParts.push(variableBlock);
       if (behaviorPolicyBlock) dynamicParts.push(behaviorPolicyBlock);
       if (familyContextBlock) dynamicParts.push(familyContextBlock);
       pushTagged('system', dynamicParts.join('\n\n'), 'dynamic');
@@ -1034,6 +1051,7 @@ export function inspectPromptPipeline(params: {
       if (afterCharWb) systemParts.push(`【世界书设定（后置）】\n${afterCharWb}`);
       if (allMemorySections.length > 0) systemParts.push(allMemorySections.join('\n\n'));
       systemParts.push(formatGuide);
+      if (variableBlock) systemParts.push(variableBlock);
       if (behaviorPolicyBlock) systemParts.push(behaviorPolicyBlock);
       if (familyContextBlock) systemParts.push(familyContextBlock);
 
@@ -1115,6 +1133,8 @@ export function buildChatCompletionMessages(params: {
   allCharacters?: CharacterProfile[];
   characterRelations?: CharacterRelationEdge[];
   storyStatusBarProtocol?: boolean;
+  variableDefs?: CharacterVariableDefinition[];
+  variableValues?: Record<string, CharacterVariableValue>;
 }): ApiMessagePayload[] {
   const inspected = inspectPromptPipeline(params);
   return inspected.messages.map(({ role, content }) => ({ role, content }));
@@ -1347,8 +1367,9 @@ export async function requestAiChatReply(params: {
   timeSettings?: TimeSettings;
   globalRegexRules?: GlobalRegexRule[];
   tavernSettings?: Partial<TavernEngineSettings>;
+  variableValues?: Record<string, CharacterVariableValue>;
   onTokenUsage?: TokenUsageCallback;
-}): Promise<{ ok: true; variants: ChatMessageVariant[] } | { ok: false; error: string }> {
+}): Promise<{ ok: true; variants: ChatMessageVariant[]; varUpdateSourceText: string } | { ok: false; error: string }> {
   const rawUrl = (params.profile ? params.profile.apiUrl : params.settings.apiUrl).trim();
   const apiKey = (params.profile ? params.profile.apiKey : params.settings.apiKey).trim();
   const model = (params.profile ? params.profile.model : params.settings.model).trim();
@@ -1403,6 +1424,7 @@ export async function requestAiChatReply(params: {
             character: params.character,
             userMask: params.userMask,
             timeSettings: params.timeSettings,
+            variables: params.variableValues,
           })
         : undefined;
       finalContent = applyRegexScripts(finalContent, scripts, 2, {
@@ -1415,9 +1437,13 @@ export async function requestAiChatReply(params: {
       }
     }
 
+    const varUpdateSourceText = finalContent;
+    const visibleText = stripVarUpdateBlocks(finalContent) || finalContent;
+
     return {
       ok: true,
-      variants: parseAiReplyToVariants(finalContent, params.stickers),
+      variants: parseAiReplyToVariants(visibleText, params.stickers),
+      varUpdateSourceText,
     };
   } catch (err) {
     return {
@@ -1437,8 +1463,9 @@ export async function requestStoryAiReply(params: {
   timeSettings?: TimeSettings;
   globalRegexRules?: GlobalRegexRule[];
   tavernSettings?: Partial<TavernEngineSettings>;
+  variableValues?: Record<string, CharacterVariableValue>;
   onTokenUsage?: TokenUsageCallback;
-}): Promise<{ ok: true; content: string; compatApplied?: string[] } | { ok: false; error: string }> {
+}): Promise<{ ok: true; content: string; varUpdateSourceText: string; compatApplied?: string[] } | { ok: false; error: string }> {
   const rawUrl = (params.profile ? params.profile.apiUrl : params.settings.apiUrl).trim();
   const apiKey = (params.profile ? params.profile.apiKey : params.settings.apiKey).trim();
   const model = (params.profile ? params.profile.model : params.settings.model).trim();
@@ -1493,6 +1520,7 @@ export async function requestStoryAiReply(params: {
             character: params.character,
             userMask: params.userMask,
             timeSettings: params.timeSettings,
+            variables: params.variableValues,
           })
         : undefined;
       finalContent = applyRegexScripts(finalContent, scripts, 2, {
@@ -1505,9 +1533,13 @@ export async function requestStoryAiReply(params: {
       }
     }
 
+    const varUpdateSourceText = finalContent;
+    const visibleContent = stripVarUpdateBlocks(finalContent) || finalContent;
+
     return {
       ok: true,
-      content: finalContent,
+      content: visibleContent,
+      varUpdateSourceText,
       compatApplied: res.compatApplied,
     };
   } catch (err) {

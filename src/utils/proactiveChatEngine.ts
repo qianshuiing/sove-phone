@@ -2,6 +2,8 @@ import type {
   AiSummarySettings,
   CharacterProfile,
   CharacterRelationEdge,
+  CharacterVariableDefinition,
+  CharacterVariableValue,
   ChatApiProfile,
   ChatMessage,
   ChatMessageVariant,
@@ -142,12 +144,15 @@ export async function requestProactiveCharacterTopicMessage(params: {
   characterRelations?: CharacterRelationEdge[];
   storyMessages?: ChatMessage[];
   idleElapsedMs?: number;
+  variableDefs?: CharacterVariableDefinition[];
+  variableValues?: Record<string, CharacterVariableValue>;
   onTokenUsage?: (record: Omit<TokenUsageRecord, 'id' | 'createdAt'>) => void;
 }): Promise<
   | {
       ok: true;
       variants: ChatMessageVariant[];
       previewText: string;
+      varUpdateSourceText: string;
     }
   | { ok: false; error: string }
 > {
@@ -171,6 +176,8 @@ export async function requestProactiveCharacterTopicMessage(params: {
     characterRelations,
     storyMessages,
     idleElapsedMs = 0,
+    variableDefs,
+    variableValues,
     onTokenUsage,
   } = params;
 
@@ -193,6 +200,8 @@ export async function requestProactiveCharacterTopicMessage(params: {
     pairChildren,
     allCharacters,
     characterRelations,
+    variableDefs,
+    variableValues,
   });
 
   const effectiveNow = getEffectiveNow(timeSettings);
@@ -231,6 +240,7 @@ export async function requestProactiveCharacterTopicMessage(params: {
     timeSettings,
     globalRegexRules,
     tavernSettings,
+    variableValues,
     onTokenUsage,
   });
 
@@ -255,5 +265,6 @@ export async function requestProactiveCharacterTopicMessage(params: {
     ok: true,
     variants,
     previewText: previewText.trim() || `${character.name} 发来了一条新消息`,
+    varUpdateSourceText: result.varUpdateSourceText,
   };
 }

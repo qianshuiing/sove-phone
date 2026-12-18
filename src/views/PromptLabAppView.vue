@@ -37,6 +37,7 @@ const {
   updateTavernSettings,
   resolveEffectiveBehaviorPolicy,
   characterRelations,
+  resolveCharacterVarValues,
 } = useAppStore();
 
 type LabTab = 'tokens' | 'inspector' | 'tuning';
@@ -123,6 +124,8 @@ const pipelineInspection = computed(() => {
     behaviorPolicy: resolveEffectiveBehaviorPolicy(char.id),
     allCharacters: characters.value,
     characterRelations: characterRelations.value,
+    variableDefs: char.variables,
+    variableValues: resolveCharacterVarValues(char.id, inspectMode.value),
   });
 });
 

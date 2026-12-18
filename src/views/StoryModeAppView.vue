@@ -32,6 +32,7 @@ import {
 } from 'lucide-vue-next';
 import ElasticSwitch from '../components/ElasticSwitch.vue';
 import StoryMixedContent from '../components/StoryMixedContent.vue';
+import VariableInspectorModal from '../components/VariableInspectorModal.vue';
 import { useAppStore } from '../composables/useAppStore';
 import type {
   ChatMessage,
@@ -67,11 +68,17 @@ import type { InteractiveBridgeCommand } from '../utils/interactiveSandboxEngine
 import {
   isSafeMediaUrl,
   resolveChatVisual,
+  resolveStoryBeautifyVisual,
   scopeStoryMufyCss,
 } from '../utils/themeCssEngine';
+import {
+  formatVarValue,
+  reconcileStatusBarWithVariables,
+} from '../utils/variableEngine';
 
 const emit = defineEmits<{
   (e: 'back'): void;
+  (e: 'open-spirit', scope?: 'story'): void;
 }>();
 
 const {
@@ -119,6 +126,15 @@ const {
   triggerPrenatalCheckup,
   advancePregnancyOrAdoptionStage,
   characterRelations,
+  characterVariableStates,
+  resolveCharacterVarValues,
+  applyAiVariableUpdates,
+  storyBeautifyPresets,
+  activeGlobalStoryBeautifyId,
+  storyBeautifyByChar,
+  setGlobalStoryBeautify,
+  setCharacterStoryBeautify,
+  resolveEffectiveStoryBeautifyPreset,
 } = useAppStore();
 
 const activeCharId = ref<string | null>(null);
@@ -138,6 +154,7 @@ const translatingMsgId = ref<string | null>(null);
 // Top collapsible panels
 const isSettingsDrawerOpen = ref(false);
 const isStatusExpanded = ref(false);
+const showVariableInspector = ref(false);
 
 // Edit message modal
 const editingMessage = ref<ChatMessage | null>(null);
@@ -147,6 +164,20 @@ const storyScrollRef = ref<HTMLElement | null>(null);
 
 const activeCharacter = computed(
   () => characters.value.find((c) => c.id === activeCharId.value) ?? null
+);
+
+const activeVarDefs = computed(() => activeCharacter.value?.variables ?? []);
+
+const activeVarValues = computed(() => {
+  void characterVariableStates.value;
+  if (!activeCharacter.value) return {};
+  return resolveCharacterVarValues(activeCharacter.value.id, 'story');
+});
+
+const activeHudVarSummaries = computed(() =>
+  activeVarDefs.value
+    .filter((d) => d.showInStatusBar !== false)
+    .map((d) => `${d.label} ${formatVarValue(d, activeVarValues.value[d.key])}`)
 );
 
 const activeCharacterArchiveName = computed(() => {
@@ -188,12 +219,50 @@ const syncedChatTheme = computed(() => {
   return chatThemes.value.find((t) => t.id === id) ?? null;
 });
 
+const effectiveStoryBeautify = computed(() => {
+  void activeGlobalStoryBeautifyId.value;
+  void storyBeautifyByChar.value;
+  void storyBeautifyPresets.value;
+  if (!activeCharacter.value) return null;
+  return resolveEffectiveStoryBeautifyPreset(activeCharacter.value.id);
+});
+
+const effectiveStoryBeautifyVisual = computed(() =>
+  effectiveStoryBeautify.value ? resolveStoryBeautifyVisual(effectiveStoryBeautify.value) : null
+);
+
+const activeCharStoryBeautifySelection = computed<string>(() => {
+  if (!activeCharacter.value) return '';
+  return storyBeautifyByChar.value[activeCharacter.value.id] ?? '';
+});
+
 const syncedChatVisual = computed(() =>
   syncedChatTheme.value ? resolveChatVisual(syncedChatTheme.value) : null
 );
 
+const storyBackdropWallpaperStyle = computed(() => {
+  const visual =
+    syncedChatVisual.value && isSafeMediaUrl(syncedChatVisual.value.wallpaperUrl)
+      ? syncedChatVisual.value
+      : effectiveStoryBeautifyVisual.value &&
+          isSafeMediaUrl(effectiveStoryBeautifyVisual.value.wallpaperUrl)
+        ? effectiveStoryBeautifyVisual.value
+        : null;
+  if (!visual) return undefined;
+  return {
+    backgroundImage: `url("${visual.wallpaperUrl.replace(/"/g, '%22')}")`,
+    opacity: visual.wallpaperOpacity / 100,
+    filter: visual.wallpaperBlur > 0 ? `blur(${visual.wallpaperBlur}px)` : undefined,
+    transform: visual.wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
+  };
+});
+
 const scopedMufyRoomCss = computed(() => {
-  const combined = [syncedChatTheme.value?.css ?? '', activeRoomSettings.value.customCss]
+  const combined = [
+    effectiveStoryBeautify.value?.css ?? '',
+    syncedChatTheme.value?.css ?? '',
+    activeRoomSettings.value.customCss,
+  ]
     .filter((part) => part.trim().length > 0)
     .join('\n\n');
   return scopeStoryMufyCss(combined, '#story-room-stage');
@@ -210,10 +279,15 @@ function getStoryCardStyle(role: 'user' | 'character'): Record<string, string | 
       ? /(?:\.story-card-user|\.story-card\b)[^}]*border(?:-color)?\s*:/i.test(customCss)
       : /(?:\.story-card-ai|\.story-card\b)[^}]*border(?:-color)?\s*:/i.test(customCss);
 
+  const storyVis = effectiveStoryBeautifyVisual.value;
   const visualBg =
-    role === 'user' ? syncedChatVisual.value?.userBubbleBg : syncedChatVisual.value?.charBubbleBg;
+    role === 'user'
+      ? syncedChatVisual.value?.userBubbleBg || storyVis?.userCardBg
+      : syncedChatVisual.value?.charBubbleBg || storyVis?.cardBg;
   const visualText =
-    role === 'user' ? syncedChatVisual.value?.userBubbleText : syncedChatVisual.value?.charBubbleText;
+    role === 'user'
+      ? syncedChatVisual.value?.userBubbleText || storyVis?.userCardText
+      : syncedChatVisual.value?.charBubbleText || storyVis?.cardText;
   const fallbackBg = role === 'user' ? activeTheme.value.accentSoft : activeTheme.value.bg;
   const resolvedBg = visualBg || fallbackBg;
   const isTranslucent = /rgba?\(|hsla?\(/i.test(resolvedBg);
@@ -222,10 +296,14 @@ function getStoryCardStyle(role: 'user' | 'character'): Record<string, string | 
     backgroundColor: hasCustomCardBg ? undefined : resolvedBg,
     borderColor: hasCustomCardBorder
       ? undefined
-      : syncedChatVisual.value?.borderColor || activeTheme.value.border,
+      : syncedChatVisual.value?.borderColor || storyVis?.borderColor || activeTheme.value.border,
     color: visualText || activeTheme.value.text,
-    borderRadius: syncedChatVisual.value ? `${syncedChatVisual.value.bubbleRadius}px` : undefined,
-    fontFamily: syncedChatVisual.value?.fontFamily || undefined,
+    borderRadius: syncedChatVisual.value
+      ? `${syncedChatVisual.value.bubbleRadius}px`
+      : storyVis
+        ? `${storyVis.cardRadius}px`
+        : undefined,
+    fontFamily: syncedChatVisual.value?.fontFamily || storyVis?.fontFamily || undefined,
     backdropFilter: isTranslucent ? 'blur(10px)' : undefined,
     WebkitBackdropFilter: isTranslucent ? 'blur(10px)' : undefined,
   };
@@ -237,17 +315,24 @@ const activeMessages = computed<ChatMessage[]>(() => {
 });
 
 const latestStatusBar = computed<ParsedStatusBar | null>(() => {
-  if (!activeCharacter.value || activeMessages.value.length === 0) return null;
-  const fromRaw = extractLatestStoryStatus(activeMessages.value);
-  if (fromRaw) return fromRaw;
-  for (let i = activeMessages.value.length - 1; i >= 0; i -= 1) {
-    const msg = activeMessages.value[i];
-    if (msg.senderRole !== 'character') continue;
-    const formatted = renderStoryDisplayContent(msg, i);
-    const parsed = parseStatusBarFromText(formatted);
-    if (parsed) return parsed;
+  if (!activeCharacter.value) return null;
+  let rawStatusBar: ParsedStatusBar | null = null;
+  if (activeMessages.value.length > 0) {
+    rawStatusBar = extractLatestStoryStatus(activeMessages.value);
+    if (!rawStatusBar) {
+      for (let i = activeMessages.value.length - 1; i >= 0; i -= 1) {
+        const msg = activeMessages.value[i];
+        if (msg.senderRole !== 'character') continue;
+        const formatted = renderStoryDisplayContent(msg, i);
+        const parsed = parseStatusBarFromText(formatted);
+        if (parsed) {
+          rawStatusBar = parsed;
+          break;
+        }
+      }
+    }
   }
-  return null;
+  return reconcileStatusBarWithVariables(rawStatusBar, activeVarDefs.value, activeVarValues.value);
 });
 
 const applicableRegexRules = computed<GlobalRegexRule[]>(() => {
@@ -346,6 +431,7 @@ function openCharacterStory(charId: string) {
   selectedGreetingIndex.value = 0;
   isSettingsDrawerOpen.value = false;
   isStatusExpanded.value = false;
+  showVariableInspector.value = false;
   scrollToBottom();
 }
 
@@ -357,6 +443,7 @@ function exitStoryRoom() {
   summaryBanner.value = '';
   isSettingsDrawerOpen.value = false;
   isStatusExpanded.value = false;
+  showVariableInspector.value = false;
 }
 
 function stripHtmlForPreview(raw: string): string {
@@ -393,6 +480,7 @@ async function triggerStoryGeneration(customMessages?: ChatMessage[]) {
   try {
     const archive = ensureActiveArchive(char.id);
     const history = customMessages ?? (storyChats.value[char.id] ?? []);
+    const turnVarValues = resolveCharacterVarValues(char.id, 'story');
     const payload = buildChatCompletionMessages({
       character: char,
       worldBooks: worldBooks.value,
@@ -412,6 +500,8 @@ async function triggerStoryGeneration(customMessages?: ChatMessage[]) {
       allCharacters: characters.value,
       characterRelations: characterRelations.value,
       storyStatusBarProtocol: activeRoomSettings.value.statusBarProtocolEnabled,
+      variableDefs: char.variables,
+      variableValues: turnVarValues,
     });
 
     const res = await requestStoryAiReply({
@@ -424,6 +514,7 @@ async function triggerStoryGeneration(customMessages?: ChatMessage[]) {
       timeSettings: timeSettings.value,
       globalRegexRules: globalRegexRules.value,
       tavernSettings: tavernSettings.value,
+      variableValues: turnVarValues,
       onTokenUsage: recordTokenUsage,
     });
 
@@ -434,11 +525,15 @@ async function triggerStoryGeneration(customMessages?: ChatMessage[]) {
       return;
     }
 
-    appendStoryMessage(char.id, {
+    const savedMsg = appendStoryMessage(char.id, {
       senderRole: 'character',
       senderId: char.id,
       senderName: char.name,
       content: res.content,
+    });
+    applyAiVariableUpdates(char.id, 'story', savedMsg.id, res.varUpdateSourceText, {
+      variantIndex: 0,
+      allowStatusBarFallback: true,
     });
   } finally {
     isReplying.value = false;
@@ -521,6 +616,7 @@ function handleLoadFirstMes() {
     character: activeCharacter.value,
     userMask: effectiveUserMask.value,
     timeSettings: timeSettings.value,
+    variables: activeVarValues.value,
   });
   const scripts = mergeRegexScripts(activeCharacter.value, globalRegexRules.value);
   const resolved = applyRegexScripts(
@@ -550,6 +646,9 @@ async function handleRegenerateMessage(msg: ChatMessage) {
   try {
     const archive = ensureActiveArchive(char.id);
     const contextBefore = list.slice(0, idx);
+    const regenVarValues = resolveCharacterVarValues(char.id, 'story', {
+      beforeMessageId: msg.id,
+    });
     const payload = buildChatCompletionMessages({
       character: char,
       worldBooks: worldBooks.value,
@@ -569,6 +668,8 @@ async function handleRegenerateMessage(msg: ChatMessage) {
       allCharacters: characters.value,
       characterRelations: characterRelations.value,
       storyStatusBarProtocol: activeRoomSettings.value.statusBarProtocolEnabled,
+      variableDefs: char.variables,
+      variableValues: regenVarValues,
     });
 
     const res = await requestStoryAiReply({
@@ -581,6 +682,7 @@ async function handleRegenerateMessage(msg: ChatMessage) {
       timeSettings: timeSettings.value,
       globalRegexRules: globalRegexRules.value,
       tavernSettings: tavernSettings.value,
+      variableValues: regenVarValues,
       onTokenUsage: recordTokenUsage,
     });
 
@@ -592,6 +694,12 @@ async function handleRegenerateMessage(msg: ChatMessage) {
     }
 
     addStoryRegeneratedVariant(char.id, msg.id, res.content);
+    const updatedMsg = (storyChats.value[char.id] ?? []).find((m) => m.id === msg.id);
+    applyAiVariableUpdates(char.id, 'story', msg.id, res.varUpdateSourceText, {
+      variantIndex: updatedMsg?.activeVariantIndex ?? (msg.variants?.length ?? 1),
+      baseFromMessageSnapshot: true,
+      allowStatusBarFallback: true,
+    });
   } finally {
     isReplying.value = false;
   }
@@ -666,6 +774,7 @@ function renderStoryDisplayContent(msg: ChatMessage, msgIdx: number): string {
     userMask: effectiveUserMask.value,
     timeSettings: timeSettings.value,
     depth,
+    variables: activeVarValues.value,
   });
 }
 
@@ -678,6 +787,7 @@ async function handleQuickReplyTap(qr: { message: string; autoSend: boolean }) {
       userMask: effectiveUserMask.value,
       timeSettings: timeSettings.value,
       messages: activeMessages.value,
+      variables: activeVarValues.value,
     })
   );
   if (!resolved.trim()) return;
@@ -828,19 +938,7 @@ async function handleSummarizeNow() {
       <!-- Mufy & SillyTavern CSS hookable background & overlay layers -->
       <div
         class="story-backdrop-img pointer-events-none absolute inset-0 z-0 bg-cover bg-center transition-all duration-200"
-        :style="
-          syncedChatVisual && isSafeMediaUrl(syncedChatVisual.wallpaperUrl)
-            ? {
-                backgroundImage: `url(&quot;${syncedChatVisual.wallpaperUrl.replace(/&quot;/g, '%22')}&quot;)`,
-                opacity: syncedChatVisual.wallpaperOpacity / 100,
-                filter:
-                  syncedChatVisual.wallpaperBlur > 0
-                    ? `blur(${syncedChatVisual.wallpaperBlur}px)`
-                    : undefined,
-                transform: syncedChatVisual.wallpaperBlur > 0 ? 'scale(1.06)' : undefined,
-              }
-            : undefined
-        "
+        :style="storyBackdropWallpaperStyle"
         aria-hidden="true"
       />
       <div class="story-backdrop-overlay pointer-events-none absolute inset-0 z-0" aria-hidden="true" />
@@ -889,6 +987,21 @@ async function handleSummarizeNow() {
           >
             <Maximize2 :size="12" />
             <span class="hidden sm:inline">沉浸</span>
+          </button>
+
+          <button
+            type="button"
+            title="角色变量与数值防跑偏控制台"
+            class="flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2 text-[11px] font-medium transition-colors"
+            :class="
+              showVariableInspector
+                ? 'border-theme-accent bg-theme-accent text-theme-on-accent'
+                : 'border-theme-border bg-theme-surface text-theme-accent-deep hover:bg-theme-tint-hover'
+            "
+            @click="showVariableInspector = true"
+          >
+            <Activity :size="12" />
+            <span>变量{{ activeVarDefs.length > 0 ? `(${activeVarDefs.length})` : '' }}</span>
           </button>
 
           <button
@@ -1002,6 +1115,57 @@ async function handleSummarizeNow() {
               {{ prof.name }} ({{ prof.model || '未填' }})
             </option>
           </select>
+        </div>
+
+        <!-- Selectable Story Beautification (Global + Per-Char Override) -->
+        <div class="space-y-2 rounded-2xl border border-theme-border bg-theme-bg/80 p-2.5">
+          <div class="flex items-center justify-between gap-2">
+            <div class="min-w-0">
+              <p class="font-medium text-theme-ink">剧情美化方案（全局 / 本角可选）</p>
+              <p class="text-[10.5px] text-theme-ink-muted">
+                维纳斯创作或内置的剧情美化可直接全局套用或单角绑定
+              </p>
+            </div>
+            <button
+              type="button"
+              class="shrink-0 rounded-lg border border-theme-border bg-theme-tint px-2 py-1 text-[11px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+              @click="emit('open-spirit', 'story')"
+            >
+              找维纳斯写代码
+            </button>
+          </div>
+
+          <div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+            <label class="block space-y-1">
+              <span class="text-[10.5px] text-theme-ink-muted">全部剧情全局默认</span>
+              <select
+                :value="activeGlobalStoryBeautifyId"
+                aria-label="全部剧情全局美化方案"
+                class="w-full rounded-lg border border-theme-border bg-theme-surface px-2 py-1 text-xs font-medium text-theme-ink focus:outline-none"
+                @change="setGlobalStoryBeautify(($event.target as HTMLSelectElement).value)"
+              >
+                <option v-for="p in storyBeautifyPresets" :key="p.id" :value="p.id">
+                  {{ p.name }}
+                </option>
+              </select>
+            </label>
+
+            <label class="block space-y-1">
+              <span class="text-[10.5px] text-theme-ink-muted">当前角色单独选用</span>
+              <select
+                :value="activeCharStoryBeautifySelection"
+                aria-label="当前角色剧情美化方案"
+                class="w-full rounded-lg border border-theme-border bg-theme-surface px-2 py-1 text-xs font-medium text-theme-ink focus:outline-none"
+                @change="activeCharacter && setCharacterStoryBeautify(activeCharacter.id, ($event.target as HTMLSelectElement).value)"
+              >
+                <option value="">跟随全局剧情美化</option>
+                <option value="__none__">关闭美化（仅原生配色）</option>
+                <option v-for="p in storyBeautifyPresets" :key="p.id" :value="p.id">
+                  {{ p.name }}
+                </option>
+              </select>
+            </label>
+          </div>
         </div>
 
         <!-- Optional Synced Chat/SillyTavern Skin -->
@@ -1126,39 +1290,57 @@ async function handleSummarizeNow() {
 
       <!-- Top Collapsible Live StatusBar HUD (Shown ONLY at top; raw StatusBar hidden from narrative body) -->
       <div
-        v-if="!activeRoomSettings.immersiveMode && (latestStatusBar || activeRoomSettings.statusBarProtocolEnabled)"
+        v-if="!activeRoomSettings.immersiveMode && (latestStatusBar || activeRoomSettings.statusBarProtocolEnabled || activeVarDefs.length > 0)"
         class="story-statusbar-drawer relative z-10 shrink-0 border-b border-theme-border bg-theme-surface-soft/95 px-3 py-1.5 text-xs backdrop-blur-xs"
       >
-        <button
-          type="button"
-          class="flex w-full items-center justify-between gap-2 text-left"
-          @click="isStatusExpanded = !isStatusExpanded"
-        >
-          <div class="flex min-w-0 flex-1 items-center gap-2">
+        <div class="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            class="flex min-w-0 flex-1 items-center gap-2 text-left"
+            @click="isStatusExpanded = !isStatusExpanded"
+          >
             <span class="flex shrink-0 items-center gap-1 rounded-md bg-theme-tint px-1.5 py-0.5 text-[10.5px] font-semibold text-theme-accent-deep">
               <Activity :size="11" />
               <span>实时状态</span>
             </span>
 
-            <span v-if="latestStatusBar" class="truncate text-[11.5px] text-theme-ink">
+            <span v-if="latestStatusBar" class="truncate text-[11.5px] text-theme-ink tabular-nums">
               {{
                 [
                   latestStatusBar.mood ? `心情 ${latestStatusBar.mood}` : '',
                   latestStatusBar.location || latestStatusBar.scene || '',
                   latestStatusBar.affection ? `好感 ${latestStatusBar.affection}` : '',
+                  ...activeHudVarSummaries.filter(
+                    (s) =>
+                      !s.startsWith('当前心情') &&
+                      !s.startsWith('当前地点') &&
+                      !s.startsWith('好感度') &&
+                      !s.startsWith('当前衣着')
+                  ),
                 ]
                   .filter(Boolean)
                   .join(' · ') || '点击展开查看当前角色状态'
               }}
             </span>
+            <span v-else-if="activeHudVarSummaries.length > 0" class="truncate text-[11.5px] text-theme-ink tabular-nums">
+              {{ activeHudVarSummaries.join(' · ') }}
+            </span>
             <span v-else class="truncate text-[11px] text-theme-ink-muted">
               已启用状态栏协议，下一次角色回复将同步最新状态
             </span>
-          </div>
 
-          <ChevronUp v-if="isStatusExpanded" :size="14" class="shrink-0 text-theme-ink-muted" />
-          <ChevronDown v-else :size="14" class="shrink-0 text-theme-ink-muted" />
-        </button>
+            <ChevronUp v-if="isStatusExpanded" :size="14" class="shrink-0 text-theme-ink-muted" />
+            <ChevronDown v-else :size="14" class="shrink-0 text-theme-ink-muted" />
+          </button>
+
+          <button
+            type="button"
+            class="shrink-0 whitespace-nowrap rounded-md border border-theme-border bg-theme-surface px-1.5 py-0.5 text-[10.5px] font-medium text-theme-accent-deep hover:bg-theme-tint-hover"
+            @click.stop="showVariableInspector = true"
+          >
+            校准变量
+          </button>
+        </div>
 
         <div
           v-if="isStatusExpanded && latestStatusBar"
@@ -1485,6 +1667,25 @@ async function handleSummarizeNow() {
             <p class="whitespace-pre-wrap break-words">{{ msg.translatedContent }}</p>
           </div>
 
+          <!-- Variable Change Audit Note -->
+          <div
+            v-if="msg.senderRole === 'character' && msg.varChanges && msg.varChanges.length > 0"
+            class="mt-2.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11px] text-theme-ink-muted tabular-nums"
+          >
+            <span class="font-medium text-theme-accent-deep">数值变动：</span>
+            <span>
+              {{
+                msg.varChanges
+                  .map((ch) =>
+                    ch.blockedByLock
+                      ? `${ch.label} ${ch.oldValue}(已锁拦截)`
+                      : `${ch.label} ${ch.oldValue}→${ch.newValue}${typeof ch.delta === 'number' && ch.delta !== 0 ? `(${ch.delta > 0 ? `+${ch.delta}` : ch.delta})` : ''}`
+                  )
+                  .join(' · ')
+              }}
+            </span>
+          </div>
+
           <!-- Message Action Bar (Compact in Immersive Mode) -->
           <div
             v-if="!activeRoomSettings.immersiveMode"
@@ -1686,6 +1887,14 @@ async function handleSummarizeNow() {
           </div>
         </div>
       </div>
+
+      <!-- Live Variable Inspector Modal -->
+      <VariableInspectorModal
+        :open="showVariableInspector"
+        :character-id="activeCharacter?.id || ''"
+        scope="story"
+        @close="showVariableInspector = false"
+      />
     </div>
   </section>
 </template>

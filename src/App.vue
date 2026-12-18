@@ -33,6 +33,7 @@ import MomentsAppView from './views/MomentsAppView.vue';
 import CompanionView from './views/CompanionView.vue';
 import SimulatorView from './views/SimulatorView.vue';
 import XuBuXueAppView from './views/XuBuXueAppView.vue';
+import SpiritAppView from './views/SpiritAppView.vue';
 import FloatingMusicBall from './components/FloatingMusicBall.vue';
 import { useAppStore } from './composables/useAppStore';
 import {
@@ -40,12 +41,11 @@ import {
   createDefaultMusicPlayerTool,
 } from './utils/toolboxEngine';
 import {
+  compileGlobalBeautifyTheme,
   isSafeCssGradient,
   isSafeMediaUrl,
-  mapSillyTavernSelectorsForGlobal,
-  resolveGlobalVisual,
-  scopeCssStrictly,
 } from './utils/themeCssEngine';
+import type { VenusBeautifyScope } from './types/models';
 import type { BottomTabId, HomeAppId } from './types/navigation';
 
 const store = useAppStore();
@@ -53,10 +53,14 @@ const store = useAppStore();
 const activeTab = ref<BottomTabId>('home');
 const activeApp = ref<HomeAppId | null>(null);
 const activeToolId = ref<string | null>(null);
+const pendingSpiritScope = ref<VenusBeautifyScope>('auto');
 const showSplash = ref(true);
 
 const activeGlobalTheme = computed(() => store.activeGlobalTheme.value);
-const activeThemePalette = computed(() => store.activeThemePalette.value);
+const compiledGlobalTheme = computed(() =>
+  compileGlobalBeautifyTheme(activeGlobalTheme.value, '#mini-phone-shell')
+);
+const activeThemePalette = computed(() => compiledGlobalTheme.value.palette);
 
 const initialSplashCurtainColor = computed(() => {
   const s = store.mistSplashSettings.value;
@@ -108,15 +112,9 @@ watch(
   { immediate: true }
 );
 
-const scopedGlobalThemeCss = computed(() => {
-  const raw = activeGlobalTheme.value?.css?.trim();
-  if (!raw) return '';
-  return scopeCssStrictly(mapSillyTavernSelectorsForGlobal(raw), '#mini-phone-shell', {
-    allowSafeUrls: true,
-  });
-});
+const scopedGlobalThemeCss = computed(() => compiledGlobalTheme.value.scopedCss);
 
-const activeGlobalVisual = computed(() => resolveGlobalVisual(activeGlobalTheme.value));
+const activeGlobalVisual = computed(() => compiledGlobalTheme.value.visual);
 
 const safeDesktopGradientStyle = computed(() => {
   const grad = activeGlobalVisual.value.backgroundGradient;
@@ -127,7 +125,7 @@ const safeDesktopGradientStyle = computed(() => {
 });
 
 const safeWallpaperStyle = computed(() => {
-  const url = activeGlobalTheme.value?.wallpaperUrl?.trim() ?? '';
+  const url = compiledGlobalTheme.value.wallpaperUrl?.trim() ?? '';
   if (!isSafeMediaUrl(url)) return undefined;
   const visual = activeGlobalVisual.value;
   return {
@@ -145,8 +143,18 @@ function handleSelectTab(tabId: BottomTabId) {
 }
 
 function handleOpenApp(appId: HomeAppId) {
+  if (appId === 'spirit') {
+    pendingSpiritScope.value = 'auto';
+  }
   activeTab.value = 'home';
   activeApp.value = appId;
+  activeToolId.value = null;
+}
+
+function handleOpenSpiritWithScope(scope: VenusBeautifyScope = 'auto') {
+  pendingSpiritScope.value = scope;
+  activeTab.value = 'home';
+  activeApp.value = 'spirit';
   activeToolId.value = null;
 }
 
@@ -262,6 +270,8 @@ async function checkAndTriggerProactiveChat() {
       store.lastChatActivityRealAtByChar.value[candidate.id] ?? sessionReadyAt.value;
     const idleElapsedMs = Math.max(0, Date.now() - anchorRealAt);
 
+    const preVars = store.resolveCharacterVarValues(candidate.id, 'chat');
+
     const res = await requestProactiveCharacterTopicMessage({
       character: candidate,
       worldBooks: store.worldBooks.value,
@@ -282,6 +292,8 @@ async function checkAndTriggerProactiveChat() {
       characterRelations: store.characterRelations.value,
       storyMessages: store.storyChats.value[candidate.id] ?? [],
       idleElapsedMs,
+      variableDefs: candidate.variables,
+      variableValues: preVars,
       onTokenUsage: store.recordTokenUsage,
     });
 
@@ -311,7 +323,7 @@ async function checkAndTriggerProactiveChat() {
           resolvedImageUrl = imgRes.url;
         }
       }
-      store.appendSingleRichMessage(candidate.id, {
+      const appended = store.appendSingleRichMessage(candidate.id, {
         senderRole: 'character',
         senderId: candidate.id,
         senderName: candidate.name,
@@ -327,6 +339,15 @@ async function checkAndTriggerProactiveChat() {
         imagePrompt: variant.imagePrompt,
         createdAt: tsCursor,
       });
+      if (i === 0) {
+        store.applyAiVariableUpdates(
+          candidate.id,
+          'chat',
+          appended.id,
+          res.varUpdateSourceText,
+          { variantIndex: 0, allowStatusBarFallback: true }
+        );
+      }
     }
 
     const isInSameRoom =
@@ -514,6 +535,7 @@ onBeforeUnmount(() => {
             v-else-if="activeTab === 'home' && activeApp === 'story'"
             key="app-story"
             @back="handleBackToHome"
+            @open-spirit="handleOpenSpiritWithScope($event ?? 'story')"
           />
           <ContactsAppView
             v-else-if="activeTab === 'home' && activeApp === 'contacts'"
@@ -540,6 +562,7 @@ onBeforeUnmount(() => {
             key="app-theme"
             @back="handleBackToHome"
             @preview-splash="showSplash = true"
+            @open-spirit="handleOpenSpiritWithScope($event ?? 'auto')"
           />
           <SettingsAppView
             v-else-if="activeTab === 'home' && activeApp === 'settings'"
@@ -584,6 +607,12 @@ onBeforeUnmount(() => {
             key="app-xubuxue"
             @back="handleBackToHome"
           />
+          <SpiritAppView
+            v-else-if="activeTab === 'home' && activeApp === 'spirit'"
+            key="app-spirit"
+            :initial-scope="pendingSpiritScope"
+            @back="handleBackToHome"
+          />
           <HomeScreenView
             v-else-if="activeTab === 'home'"
             key="tab-home"
@@ -599,6 +628,7 @@ onBeforeUnmount(() => {
           <SimulatorView
             v-else
             key="tab-simulator"
+            @open-spirit="handleOpenSpiritWithScope($event ?? 'simulator')"
           />
         </Transition>
       </main>

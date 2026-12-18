@@ -15,7 +15,8 @@ export type HomeAppId =
   | 'toolbox'
   | 'zcode'
   | 'moments'
-  | 'xubuxue';
+  | 'xubuxue'
+  | 'spirit';
 
 export interface BottomNavItem {
   id: BottomTabId;

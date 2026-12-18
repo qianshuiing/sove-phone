@@ -26,6 +26,7 @@ import {
   RotateCcw,
   Search,
   Send,
+  SlidersHorizontal,
   Smile,
   Sparkles,
   Trash2,
@@ -38,6 +39,7 @@ import {
 } from 'lucide-vue-next';
 import ElasticSwitch from '../components/ElasticSwitch.vue';
 import StoryMixedContent from '../components/StoryMixedContent.vue';
+import VariableInspectorModal from '../components/VariableInspectorModal.vue';
 import { useAppStore } from '../composables/useAppStore';
 import type { CharacterProfile, ChatMessage, IslandChildProfile } from '../types/models';
 import {
@@ -72,6 +74,7 @@ import {
   type InteractiveBridgeCommand,
 } from '../utils/interactiveSandboxEngine';
 import { getEffectiveNow } from '../utils/timeEngine';
+import { formatVarValue } from '../utils/variableEngine';
 
 const emit = defineEmits<{
   (e: 'back'): void;
@@ -138,6 +141,9 @@ const {
   consumePendingOpenSingleChat,
   consumePendingSingleChatPrefill,
   recordProactiveDelivery,
+  characterVariableStates,
+  resolveCharacterVarValues,
+  applyAiVariableUpdates,
 } = useAppStore();
 
 const chatTab = ref<'single' | 'group'>('single');
@@ -168,6 +174,7 @@ const messageListRef = ref<HTMLElement | null>(null);
 const showPlusTray = ref(false);
 const showMaskPicker = ref(false);
 const showRoomSheet = ref(false);
+const showVariableInspector = ref(false);
 const showProactiveSettingsSheet = ref(false);
 const chatListSearch = ref('');
 const selectedMessageId = ref<string | null>(null);
@@ -206,6 +213,20 @@ const editTransferNote = ref('');
 
 const activeCharacter = computed(() =>
   characters.value.find((c) => c.id === activeSingleId.value) ?? null
+);
+
+const activeChatVarDefs = computed(() => activeCharacter.value?.variables ?? []);
+
+const activeChatVarValues = computed(() => {
+  void characterVariableStates.value;
+  if (!activeCharacter.value) return {};
+  return resolveCharacterVarValues(activeCharacter.value.id, 'chat');
+});
+
+const activeChatHudSummaries = computed(() =>
+  activeChatVarDefs.value
+    .filter((d) => d.showInStatusBar !== false)
+    .map((d) => `${d.label} ${formatVarValue(d, activeChatVarValues.value[d.key])}`)
 );
 
 const activeGroup = computed(() =>
@@ -564,6 +585,7 @@ function resetRoomUiState() {
   showPlusTray.value = false;
   showMaskPicker.value = false;
   showRoomSheet.value = false;
+  showVariableInspector.value = false;
   activeComposer.value = null;
   selectedMessageId.value = null;
   confirmingRecallId.value = null;
@@ -814,6 +836,9 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
   const targetGroupId = activeGroup.value?.id ?? null;
 
   const archive = ensureActiveArchive(speaker.id);
+  const turnVarValues = targetSingleId
+    ? resolveCharacterVarValues(speaker.id, 'chat')
+    : undefined;
   const apiMessages = buildChatCompletionMessages({
     character: speaker,
     worldBooks: worldBooks.value,
@@ -835,6 +860,8 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
     pairChildren: getChildrenForCharacter(speaker.id),
     allCharacters: characters.value,
     characterRelations: characterRelations.value,
+    variableDefs: targetSingleId ? speaker.variables : undefined,
+    variableValues: turnVarValues,
   });
 
   isReplying.value = true;
@@ -850,6 +877,7 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
       timeSettings: timeSettings.value,
       globalRegexRules: globalRegexRules.value,
       tavernSettings: tavernSettings.value,
+      variableValues: turnVarValues,
       onTokenUsage: recordTokenUsage,
     });
 
@@ -888,9 +916,17 @@ async function triggerAiReply(specificMember?: CharacterProfile) {
       });
     }
 
+    let appliedTurnVars = false;
     deliverPayloadsPaced(payloads, speaker.name, (payload) => {
       if (targetSingleId) {
-        appendSingleRichMessage(targetSingleId, payload);
+        const appended = appendSingleRichMessage(targetSingleId, payload);
+        if (!appliedTurnVars) {
+          appliedTurnVars = true;
+          applyAiVariableUpdates(speaker.id, 'chat', appended.id, result.varUpdateSourceText, {
+            variantIndex: 0,
+            allowStatusBarFallback: true,
+          });
+        }
       } else if (targetGroupId) {
         appendGroupRichMessage(targetGroupId, payload);
       }
@@ -913,6 +949,7 @@ async function triggerProactiveTopicNow() {
   const idleElapsedMs = lastChatActivityRealAtByChar.value[speaker.id]
     ? Math.max(0, Date.now() - lastChatActivityRealAtByChar.value[speaker.id])
     : 0;
+  const preVarValues = resolveCharacterVarValues(speaker.id, 'chat');
 
   isReplying.value = true;
   try {
@@ -936,6 +973,8 @@ async function triggerProactiveTopicNow() {
       characterRelations: characterRelations.value,
       storyMessages: storyChats.value[speaker.id] ?? [],
       idleElapsedMs,
+      variableDefs: speaker.variables,
+      variableValues: preVarValues,
       onTokenUsage: recordTokenUsage,
     });
 
@@ -977,8 +1016,16 @@ async function triggerProactiveTopicNow() {
       });
     }
 
+    let appliedTurnVars = false;
     deliverPayloadsPaced(payloads, speaker.name, (payload) => {
-      appendSingleRichMessage(speaker.id, payload);
+      const appended = appendSingleRichMessage(speaker.id, payload);
+      if (!appliedTurnVars) {
+        appliedTurnVars = true;
+        applyAiVariableUpdates(speaker.id, 'chat', appended.id, res.varUpdateSourceText, {
+          variantIndex: 0,
+          allowStatusBarFallback: true,
+        });
+      }
     });
     recordProactiveDelivery(speaker.id, { markUnread: false });
   } finally {
@@ -1002,6 +1049,9 @@ async function regenerateMessage(msg: ChatMessage) {
 
   const historyBefore = activeMessages.value.slice(0, msgIndex);
   const archive = ensureActiveArchive(speaker.id);
+  const regenVarValues = !activeGroup.value
+    ? resolveCharacterVarValues(speaker.id, 'chat', { beforeMessageId: msg.id })
+    : undefined;
   const apiMessages = buildChatCompletionMessages({
     character: speaker,
     worldBooks: worldBooks.value,
@@ -1023,6 +1073,8 @@ async function regenerateMessage(msg: ChatMessage) {
     pairChildren: getChildrenForCharacter(speaker.id),
     allCharacters: characters.value,
     characterRelations: characterRelations.value,
+    variableDefs: !activeGroup.value ? speaker.variables : undefined,
+    variableValues: regenVarValues,
   });
 
   isReplying.value = true;
@@ -1039,6 +1091,7 @@ async function regenerateMessage(msg: ChatMessage) {
       timeSettings: timeSettings.value,
       globalRegexRules: globalRegexRules.value,
       tavernSettings: tavernSettings.value,
+      variableValues: regenVarValues,
       onTokenUsage: recordTokenUsage,
     });
 
@@ -1069,6 +1122,14 @@ async function regenerateMessage(msg: ChatMessage) {
       }
     }
     addMessageRegeneratedVariant(target, msg.id, combinedVariant);
+    if (!activeGroup.value && activeCharacter.value) {
+      const updatedMsg = (singleChats.value[speaker.id] ?? []).find((m) => m.id === msg.id);
+      applyAiVariableUpdates(speaker.id, 'chat', msg.id, result.varUpdateSourceText, {
+        variantIndex: updatedMsg?.activeVariantIndex ?? (msg.variants?.length ?? 1),
+        baseFromMessageSnapshot: true,
+        allowStatusBarFallback: true,
+      });
+    }
   } finally {
     isReplying.value = false;
   }
@@ -1099,6 +1160,7 @@ function sendGreetingFromCard() {
     character: activeCharacter.value,
     userMask: activeUserMask.value,
     timeSettings: timeSettings.value,
+    variables: activeChatVarValues.value,
   });
   const scripts = mergeRegexScripts(activeCharacter.value, globalRegexRules.value);
   const resolved = applyRegexScripts(
@@ -1456,6 +1518,7 @@ function renderDisplayText(msg: ChatMessage, msgIdx: number): string {
     userMask: activeUserMask.value,
     timeSettings: timeSettings.value,
     depth,
+    variables: activeCharacter.value ? activeChatVarValues.value : undefined,
   });
 }
 
@@ -1507,6 +1570,7 @@ async function handleQuickReplyTap(qr: { message: string; autoSend: boolean }) {
           userMask: activeUserMask.value,
           timeSettings: timeSettings.value,
           messages: activeMessages.value,
+          variables: activeCharacter.value ? activeChatVarValues.value : undefined,
         })
       )
     : qr.message;
@@ -1938,6 +2002,22 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
 
         <div class="flex shrink-0 items-center gap-1">
           <button
+            v-if="activeCharacter"
+            type="button"
+            title="变量与数值控制台"
+            aria-label="变量与数值控制台"
+            class="flex h-9 w-9 items-center justify-center rounded-xl border transition-colors active:scale-95"
+            :class="
+              showVariableInspector
+                ? 'border-theme-accent bg-theme-accent text-theme-on-accent'
+                : 'border-theme-border bg-theme-tint text-theme-accent-deep hover:bg-theme-tint-hover'
+            "
+            @click="showVariableInspector = true"
+          >
+            <SlidersHorizontal :size="15" />
+          </button>
+
+          <button
             v-if="activeCharacter || activeGroup"
             type="button"
             title="绑定用户面具"
@@ -1981,6 +2061,21 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           </button>
         </div>
       </div>
+
+      <!-- Compact Live Variable Strip for Single Chat -->
+      <button
+        v-if="activeCharacter && activeChatHudSummaries.length > 0"
+        type="button"
+        class="relative z-10 flex w-full shrink-0 items-center justify-between gap-2 border-b border-theme-border bg-theme-surface-soft/90 px-3.5 py-1.5 text-left text-[11px] backdrop-blur-xs hover:bg-theme-tint-hover/40"
+        @click="showVariableInspector = true"
+      >
+        <span class="min-w-0 flex-1 truncate text-theme-ink tabular-nums">
+          {{ activeChatHudSummaries.join(' · ') }}
+        </span>
+        <span class="shrink-0 whitespace-nowrap font-medium text-theme-accent-deep">
+          校准
+        </span>
+      </button>
 
       <!-- Summary Status Banner -->
       <div
@@ -2350,6 +2445,22 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
                 </div>
                 <p class="whitespace-pre-wrap break-words">{{ msg.translatedContent }}</p>
               </div>
+
+              <!-- Subtle Variable Delta Indicator -->
+              <p
+                v-if="msg.senderRole === 'character' && msg.varChanges && msg.varChanges.length > 0"
+                class="mt-1 px-1 text-[10.5px] leading-snug text-theme-ink-muted tabular-nums"
+              >
+                {{
+                  msg.varChanges
+                    .map((ch) =>
+                      ch.blockedByLock
+                        ? `${ch.label} ${ch.oldValue}(已锁拦截)`
+                        : `${ch.label} ${ch.oldValue}→${ch.newValue}${typeof ch.delta === 'number' && ch.delta !== 0 ? `(${ch.delta > 0 ? `+${ch.delta}` : ch.delta})` : ''}`
+                    )
+                    .join(' · ')
+                }}
+              </p>
 
               <!-- Version Switcher (preserved old versions on Regenerate) + Message Action Trigger -->
               <div
@@ -3666,6 +3777,28 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
           </button>
         </div>
 
+        <!-- Character Variable Console Quick Entry -->
+        <button
+          v-if="activeCharacter"
+          type="button"
+          class="flex w-full items-center justify-between gap-2 rounded-2xl border border-theme-border bg-theme-surface p-3 text-left transition-colors hover:bg-theme-tint-hover"
+          @click="showRoomSheet = false; showVariableInspector = true"
+        >
+          <div class="min-w-0">
+            <p class="text-xs font-semibold text-theme-ink">
+              变量控制台与防跑偏校准
+            </p>
+            <p class="mt-0.5 text-[11px] text-theme-ink-muted truncate">
+              {{
+                activeChatVarDefs.length > 0
+                  ? `已跟踪 ${activeChatVarDefs.length} 项变量 · 可微调、锁定或查看变更日志`
+                  : '点击一键启用好感度/心情/RPG 数值防跑偏跟踪'
+              }}
+            </p>
+          </div>
+          <SlidersHorizontal :size="16" class="shrink-0 text-theme-accent-deep" />
+        </button>
+
         <div class="space-y-2">
           <div class="flex items-center justify-between">
             <span class="text-xs font-medium text-theme-accent-deep">聊天气泡皮肤</span>
@@ -3822,5 +3955,13 @@ function exportCurrentChatHistory(format: 'txt' | 'json') {
         </div>
       </div>
     </div>
+
+    <!-- Character Variable Inspector Modal -->
+    <VariableInspectorModal
+      :open="showVariableInspector"
+      :character-id="activeCharacter?.id || ''"
+      scope="chat"
+      @close="showVariableInspector = false"
+    />
   </section>
 </template>
